@@ -27,7 +27,7 @@ import { SyncedRepo, ensureRemoteSchema, friendlyError, type RepoView, type Sync
 import { IndexedDbStore, localStoreNameFor } from './lib/localStore';
 import { loadDbConfig, saveDbConfig, clearDbConfig, type DbConfig } from './lib/config';
 
-const EMPTY_VIEW: RepoView = { accounts: [], people: [], transactions: [], layout: null, neverSynced: true };
+const EMPTY_VIEW: RepoView = { accounts: [], people: [], transactions: [], layout: null, categories: [], rules: new Map(), neverSynced: true };
 const IDLE_STATUS: SyncStatus = { state: 'idle', pending: 0, lastSyncedAt: null, error: null };
 
 /** Applies the saved grouping to the live tabs: drops deleted ids, appends new tabs. */

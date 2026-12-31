@@ -20,6 +20,10 @@ import type { Account, Transaction } from '../types';
 import {
     CREATE_V3, MIGRATE_V1_TO_V2, MIGRATE_V2_TO_V3, NOW_MS, RECOMPUTE_BALANCES_SQL, SCHEMA_VERSION, classifySchema, type SchemaState,
 } from './schema.ts';
+import {
+    CATEGORIES_KEY, NONE, RULE_PREFIX, directionOf, isRealNote, isUsableRule, normalizeNote, parseCategories, parseRule, resolveCategory, ruleKey,
+    type Category, type CategoryRule, type Direction,
+} from './categories.ts';
 import { entryDate, entryTimestamp, formatNow, toDateInput } from './dates.ts';
 import {
     EMPTY_META, type AccountKind,
@@ -46,6 +50,9 @@ export type RepoView = {
     people: Account[];
     transactions: Transaction[];
     layout: number[][] | null;
+    categories: Category[];
+    /** What each note means, by ruleKey(). */
+    rules: Map<string, CategoryRule>;
     /** True until this device has completed its first download. */
     neverSynced: boolean;
 };
@@ -137,6 +144,8 @@ export class SyncedRepo {
 
     private listeners = new Set<Listener>();
     private view: RepoView | null = null;
+    /** Settings rows, parsed. Dropped whenever a settings row changes. */
+    private parsed: { categories: Category[]; rules: Map<string, CategoryRule> } | null = null;
     private status: SyncStatus = { state: 'idle', pending: 0, lastSyncedAt: null, error: null };
 
     /** Serialises local writes so a merge can never overwrite a newer edit. */
@@ -215,6 +224,7 @@ export class SyncedRepo {
             return account && !account.deleted ? account.name : 'Deleted tab';
         };
 
+        const { categories, rules } = this.categorySettings();
         const transactions: Transaction[] = live.map((t) => {
             const owner = t.account_id == null ? undefined : accountById.get(t.account_id);
             return {
@@ -228,6 +238,7 @@ export class SyncedRepo {
                 date_added: t.date_added,
                 date: dates.get(t.id) ?? null,
                 tag: t.tag,
+                categoryId: resolveCategory(t, rules, categories),
                 transferId: t.transfer_id,
                 counterpart: counterpart(t),
             };
@@ -248,7 +259,7 @@ export class SyncedRepo {
 
         const accounts = everyone.filter((a) => a.kind === 'tab');
         const people = everyone.filter((a) => a.kind === 'person');
-        this.view = { accounts, people, transactions, layout, neverSynced: this.meta.lastSyncedAt == null };
+        this.view = { accounts, people, transactions, layout, categories, rules, neverSynced: this.meta.lastSyncedAt == null };
         return this.view;
     }
 
@@ -404,6 +415,49 @@ export class SyncedRepo {
             const cur = this.settings.get(LAYOUT_KEY);
             if (cur?.value === value) return {};
             return { settings: [{ key: LAYOUT_KEY, value, updated_at: this.bump(cur?.updated_at), dirty: 1 }] };
+        });
+    }
+
+    /** Replaces the category list. Entries refer to ids, so renaming one renames it everywhere. */
+    async saveCategories(list: Category[]): Promise<void> {
+        const clean = list.map(({ id, name }) => ({ id, name: name.trim() }));
+        if (clean.some((c) => !c.name)) throw new Error('A category name cannot be empty');
+        if (new Set(clean.map((c) => normalizeNote(c.name))).size < clean.length) throw new Error('A category with this name already exists');
+        await this.mutate(() => {
+            const cur = this.settings.get(CATEGORIES_KEY);
+            return { settings: [{ key: CATEGORIES_KEY, value: JSON.stringify(clean), updated_at: this.bump(cur?.updated_at), dirty: 1 }] };
+        });
+    }
+
+    /** Sets one entry's category and remembers it for other entries with the same note. */
+    async setEntryCategory(id: number, categoryId: string): Promise<void> {
+        await this.mutate(() => {
+            const cur = this.liveTransaction(id);
+            if (cur.kind !== 'normal') throw new Error('Only income and spending have a category');
+            if (categoryId !== NONE && !this.categorySettings().categories.some((c) => c.id === categoryId)) throw new Error('Category not found');
+            const transactions: TransactionRow[] = [{ ...cur, tag: categoryId, updated_at: this.bump(cur.updated_at), dirty: 1 }];
+            if (categoryId === NONE || !isRealNote(cur.title)) return { transactions };
+            const key = ruleKey(cur.title, directionOf(cur.amount));
+            const value = JSON.stringify({ c: categoryId, by: 'user' } satisfies CategoryRule);
+            return { transactions, settings: [{ key, value, updated_at: this.bump(this.settings.get(key)?.updated_at), dirty: 1 }] };
+        });
+    }
+
+    /** Stores Claude's answers, leaving every usable rule as it is. */
+    async addAiRules(answers: { note: string; dir: Direction; c: string }[]): Promise<void> {
+        await this.mutate(() => {
+            const { categories, rules } = this.categorySettings();
+            const settings = new Map<string, SettingRow>();
+            for (const { note, dir, c } of answers) {
+                const key = ruleKey(note, dir);
+                const rule: CategoryRule = { c, by: 'ai' };
+                if (settings.has(key) || isUsableRule(rules.get(key), categories) || !isUsableRule(rule, categories)) continue;
+                // Dated just after the row it replaces, not now: a pick the user made
+                // on another device, not seen here yet, must win when the two sync.
+                const updated_at = (this.settings.get(key)?.updated_at ?? 0) + 1;
+                settings.set(key, { key, value: JSON.stringify(rule), updated_at, dirty: 1 });
+            }
+            return { settings: [...settings.values()] };
         });
     }
 
@@ -666,8 +720,21 @@ export class SyncedRepo {
         c.accounts.forEach((r) => this.accounts.set(r.id, r));
         c.transactions.forEach((r) => this.transactions.set(r.id, r));
         c.settings.forEach((r) => this.settings.set(r.key, r));
+        if (c.settings.length) this.parsed = null;
         this.setStatus({ pending: this.countPending() });
         this.changed();
+    }
+
+    private categorySettings(): { categories: Category[]; rules: Map<string, CategoryRule> } {
+        if (!this.parsed) {
+            const rules = new Map<string, CategoryRule>();
+            for (const [key, row] of this.settings) {
+                const rule = key.startsWith(RULE_PREFIX) ? parseRule(row.value) : null;
+                if (rule) rules.set(key, rule);
+            }
+            this.parsed = { categories: parseCategories(this.settings.get(CATEGORIES_KEY)?.value), rules };
+        }
+        return this.parsed;
     }
 
     private liveAccount(id: number): AccountRow {

@@ -21,6 +21,8 @@ export type Transaction = {
     date: number | null;
     /** Category id the user picked for this entry, if any. */
     tag: string | null;
+    /** Category id that applies: the user's pick, else the rule for its note. Null is Uncategorized. */
+    categoryId: string | null;
     transferId: number | null;
     /** For a transfer: the name on the other side. */
     counterpart: string | null;
