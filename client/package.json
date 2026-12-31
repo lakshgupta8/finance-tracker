@@ -12,6 +12,8 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
+    "@aparajita/capacitor-secure-storage": "8.0.1",
+    "@capacitor/core": "^8.5.1",
     "@libsql/client": "0.18",
     "lucide-react": "^1.16.0",
     "react": "^19.2.6",

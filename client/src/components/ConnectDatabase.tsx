@@ -16,14 +16,14 @@ const inputCls = 'bg-neutral-950/60 px-4 py-3 border border-neutral-800/80 focus
 
 export function ConnectDatabase({ current, onConnect, onDisconnect, onClose }: ConnectDatabaseProps) {
     const [url, setUrl] = useState(current?.url ?? '');
-    const [token, setToken] = useState(current?.authToken ?? '');
+    const [token, setToken] = useState('');
     const [isBusy, setIsBusy] = useState(false);
     const [errorMsg, setErrorMsg] = useState('');
 
     const handleSubmit = async (e: FormEvent) => {
         e.preventDefault();
         const cleanUrl = normalizeDbUrl(url);
-        const cleanToken = token.trim();
+        const cleanToken = token.trim() || current?.authToken || '';
         if (!cleanUrl || !cleanToken) {
             setErrorMsg('Both the database URL and the auth token are required.');
             return;
@@ -97,7 +97,7 @@ export function ConnectDatabase({ current, onConnect, onDisconnect, onClose }: C
                             autoCapitalize="none"
                             autoCorrect="off"
                             spellCheck={false}
-                            placeholder="eyJhbGciOi..."
+                            placeholder={current ? 'Saved. Leave empty to keep it.' : 'eyJhbGciOi...'}
                             value={token}
                             onChange={(e) => setToken(e.target.value)}
                             className={`${inputCls} resize-none break-all`}
@@ -107,7 +107,7 @@ export function ConnectDatabase({ current, onConnect, onDisconnect, onClose }: C
                     <p className="text-neutral-500 text-xs leading-relaxed">
                         Create a free database at <strong className="text-neutral-300">turso.tech</strong>, then copy its URL and
                         generate a token from the dashboard (or run <code className="text-neutral-300">turso db tokens create &lt;name&gt;</code>).
-                        The credentials are stored only on this device. After the first sync the app also works offline.
+                        The token is stored encrypted, on this device only. After the first sync the app also works offline.
                     </p>
 
                     <div className="flex gap-3 pt-1">

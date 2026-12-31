@@ -55,7 +55,12 @@ function App() {
     // -------------------------------------------------------------------------
 
     // Hosted database connection (null => show the connect screen)
-    const [dbConfig, setDbConfig] = useState<DbConfig | null>(() => loadDbConfig());
+    // It is decrypted by the operating system, so it arrives a moment after the start.
+    const [dbConfig, setDbConfig] = useState<DbConfig | null>(null);
+    const [isConfigLoaded, setIsConfigLoaded] = useState(false);
+    useEffect(() => {
+        loadDbConfig().then(setDbConfig).finally(() => setIsConfigLoaded(true));
+    }, []);
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
     // Offline-first repository for the connected database, and what it currently shows
@@ -125,6 +130,7 @@ function App() {
     // Open this device's offline copy for the configured database, show it
     // immediately (works with no connection), then keep it synced in the background.
     useEffect(() => {
+        if (!isConfigLoaded) return;
         if (!dbConfig) {
             setRepo(null);
             setView(EMPTY_VIEW);
@@ -165,7 +171,7 @@ function App() {
             unsubscribe();
             r.stop();
         };
-    }, [dbConfig]);
+    }, [dbConfig, isConfigLoaded]);
 
     /** Saves the tab grouping/order (offline copy first, then synced to every device). */
     const persistLayout = (newLayout: number[][]) => {
@@ -261,8 +267,12 @@ function App() {
         } finally {
             probe.close();
         }
-        saveDbConfig(cfg);
-        setErrorMsg('');
+        try {
+            await saveDbConfig(cfg);
+            setErrorMsg('');
+        } catch {
+            setErrorMsg("Connected, but this device can't store the token securely, so it was not saved. You will need to enter it again next time.");
+        }
         setIsSettingsOpen(false);
         setDbConfig(cfg);
     };
@@ -274,7 +284,7 @@ function App() {
             : 'Disconnect from the database on this device?\n\nYour data stays safe in the cloud; only the offline copy on this device is removed.';
         if (!await askConfirm({ title: 'Disconnect database', message: question, confirmLabel: 'Disconnect' })) return;
         const current = repo;
-        clearDbConfig();
+        await clearDbConfig().catch((err) => console.error('Failed to remove the stored connection', err));
         setIsSettingsOpen(false);
         setDbConfig(null);
         try {
@@ -711,7 +721,7 @@ function App() {
             )}
 
             {/* First-launch connect screen, or the settings dialog when already connected */}
-            {(!dbConfig || isSettingsOpen) && (
+            {((isConfigLoaded && !dbConfig) || isSettingsOpen) && (
                 <ConnectDatabase
                     current={dbConfig}
                     onConnect={handleConnect}

@@ -3,10 +3,11 @@
 // It can never touch real data: it uses a throwaway profile folder, points the
 // app at a dead address, and cancels every request that leaves the machine.
 
-const { app, BrowserWindow, session } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, session } = require('electron');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { registerSecrets } = require('../secrets.cjs');
 
 const PROFILE = fs.mkdtempSync(path.join(os.tmpdir(), 'money-tabs-e2e-'));
 const SHOTS = process.env.E2E_SHOTS; // optional folder for screenshots
@@ -105,7 +106,7 @@ const openLedger = async () => { await click(button('Ledger')); await wait(550);
 const closeLedger = async () => { await click(label('Close ledger')); await wait(550); };
 
 async function openApp() {
-    win = new BrowserWindow({ width: 1240, height: 860, webPreferences: { sandbox: true, contextIsolation: true } });
+    win = new BrowserWindow({ width: 1240, height: 860, webPreferences: { sandbox: true, contextIsolation: true, preload: path.join(__dirname, '..', 'preload.cjs') } });
     await win.loadFile(INDEX);
     win.focus();
     win.webContents.focus();
@@ -246,15 +247,57 @@ async function categoriesAndSummary() {
     await closeLedger();
 }
 
+/** Every file in the profile that contains the text, as UTF-8 or UTF-16. */
+function filesContaining(text) {
+    const needles = [Buffer.from(text, 'utf8'), Buffer.from(text, 'utf16le')];
+    const hits = [];
+    let read = 0;
+    for (const entry of fs.readdirSync(PROFILE, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        try {
+            const data = fs.readFileSync(path.join(entry.parentPath, entry.name));
+            read++;
+            if (needles.some((n) => data.includes(n))) hits.push(entry.name);
+        } catch { /* locked by the running browser */ }
+    }
+    if (read < 10) throw new Error(`Only ${read} profile files could be read`);
+    return hits;
+}
+
+async function secrets() {
+    console.log('Secrets');
+    const key = 'sk-ant-FAKE-e2e-0123456789';
+    await check('the old plain database config left localStorage', `localStorage.getItem('money_tabs_db_config') === null`);
+    await check('and is readable from encrypted storage', `(window.db ??= void moneyTabsSecrets.get('db').then((t) => { window.db = JSON.parse(t); })) && db.url === ${S(DB_URL)}`);
+    await js(`moneyTabsSecrets.set('ai', ${S(key)})`);
+    await win.loadFile(INDEX);
+    if (await js(`moneyTabsSecrets.get('ai')`) !== key) throw new Error('The key did not survive a reload');
+    await js(`localStorage.setItem('canary', 'plain-canary-e2e')`);
+    await wait(300);
+    session.defaultSession.flushStorageData();
+    for (let i = 0; i < 40 && filesContaining('plain-canary-e2e').length === 0; i++) await wait(100);
+    if (filesContaining('plain-canary-e2e').length === 0) throw new Error('The file search cannot find text that is there');
+    const hits = filesContaining(key);
+    if (hits.length) throw new Error(`The key is readable in ${hits.join(', ')}`);
+    console.log('  ok  the key is not readable in any profile file');
+    fs.writeFileSync(path.join(PROFILE, 'secret-ai.bin'), 'junk');
+    if (await js(`moneyTabsSecrets.get('ai')`) !== null) throw new Error('A damaged file should count as no key');
+    await js(`moneyTabsSecrets.set('other', 'x').then(() => { throw new Error('accepted'); }, () => 1)`);
+    await win.loadFile(INDEX);
+    await check('the app starts with a damaged key file', total('₹555.00'));
+}
+
 app.whenReady().then(async () => {
     try {
         session.defaultSession.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(file|data|blob|devtools):/.test(d.url) }));
+        registerSecrets(ipcMain, safeStorage, PROFILE);
         await openApp();
         await js(`localStorage.setItem('money_tabs_db_config', ${S(S({ url: DB_URL, authToken: 'x' }))})`);
         await win.loadFile(INDEX);
         await check('the app opens offline', `document.querySelector('[data-testid=total]')`);
         await entriesAndPeople();
         await categoriesAndSummary();
+        await secrets();
         if (SHOTS) {
             await shot('wide');
             win.setSize(420, 860);

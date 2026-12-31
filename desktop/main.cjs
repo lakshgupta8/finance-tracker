@@ -5,8 +5,9 @@
 // against the hosted Turso database, so this file stays deliberately tiny.
 // =============================================================================
 
-const { app, BrowserWindow, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, shell } = require('electron');
 const path = require('path');
+const { registerSecrets } = require('./secrets.cjs');
 
 // Groups taskbar entries / notifications under one identity on Windows.
 app.setAppUserModelId('com.lakshya.moneytabs');
@@ -34,6 +35,7 @@ function createWindow() {
             contextIsolation: true,
             sandbox: true,
             nodeIntegration: false,
+            preload: path.join(__dirname, 'preload.cjs'),
         },
     });
 
@@ -52,6 +54,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+    registerSecrets(ipcMain, safeStorage, app.getPath('userData'));
     createWindow();
     app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0) createWindow();

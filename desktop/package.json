@@ -23,6 +23,8 @@
     },
     "files": [
       "main.cjs",
+      "preload.cjs",
+      "secrets.cjs",
       "dist/**/*"
     ],
     "win": {

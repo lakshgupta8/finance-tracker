@@ -13,6 +13,7 @@
     "install-apk": "adb install -r release/MoneyTabs.apk"
   },
   "dependencies": {
+    "@aparajita/capacitor-secure-storage": "8.0.1",
     "@capacitor/android": "^8.5.1",
     "@capacitor/core": "^8.5.1"
   },
