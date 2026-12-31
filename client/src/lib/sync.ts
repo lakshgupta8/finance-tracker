@@ -17,10 +17,12 @@
 
 import type { Client, InStatement, Row } from '@libsql/client';
 import type { Account, Transaction } from '../types';
-import { CREATE_V2, MIGRATE_V1_TO_V2, NOW_MS, RECOMPUTE_BALANCES_SQL, classifySchema, type SchemaState } from './schema.ts';
 import {
-    EMPTY_META,
-    type AccountRow, type Flag, type LocalStore, type SettingRow, type SyncMeta, type TransactionRow,
+    CREATE_V3, MIGRATE_V1_TO_V2, MIGRATE_V2_TO_V3, NOW_MS, RECOMPUTE_BALANCES_SQL, SCHEMA_VERSION, classifySchema, type SchemaState,
+} from './schema.ts';
+import {
+    EMPTY_META, type AccountKind,
+    type AccountRow, type EntryKind, type Flag, type LocalStore, type SettingRow, type SyncMeta, type TransactionRow,
 } from './localStore.ts';
 
 export type SyncState = 'idle' | 'syncing' | 'offline' | 'error';
@@ -43,6 +45,8 @@ export type RepoView = {
 };
 
 const LAYOUT_KEY = 'tab_layout';
+/** Titles of starting-balance entries written before entries had a kind. */
+export const OPENING_TITLES = ['Initial setup balance', 'Balance carried over'];
 const PULL_OVERLAP_MS = 60_000;
 const PUSH_CHUNK = 150;
 
@@ -94,12 +98,24 @@ const str = (v: unknown): string => (v == null ? '' : String(v));
 const flag = (v: unknown): Flag => (num(v) ? 1 : 0);
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-/** Creates the tables on an empty database, or upgrades a v1 database. */
+/** Fills in columns that rows from an older version do not have. */
+function withAccountDefaults(r: AccountRow): AccountRow {
+    return { ...r, kind: r.kind === 'person' ? 'person' : 'tab' };
+}
+
+function withEntryDefaults(r: TransactionRow): TransactionRow {
+    let kind: EntryKind = r.kind === 'transfer' || r.kind === 'opening' ? r.kind : 'normal';
+    if (kind === 'normal' && OPENING_TITLES.includes(r.title)) kind = 'opening';
+    return { ...r, kind, tag: r.tag ?? null, transfer_id: r.transfer_id ?? null };
+}
+
+/** Creates the tables on an empty database, or upgrades an older one. Returns the state it found. */
 export async function ensureRemoteSchema(client: Client): Promise<SchemaState> {
     const rs = await client.execute(`SELECT name FROM pragma_table_info('account')`);
     const state = classifySchema(rs.rows.map((r) => str(r.name)));
-    if (state === 'empty') await client.batch(CREATE_V2, 'write');
+    if (state === 'empty') await client.batch(CREATE_V3, 'write');
     if (state === 'v1') await client.batch(MIGRATE_V1_TO_V2, 'write');
+    if (state === 'v1' || state === 'v2') await client.batch(MIGRATE_V2_TO_V3, 'write');
     return state;
 }
 
@@ -141,10 +157,15 @@ export class SyncedRepo {
 
     async init(): Promise<void> {
         const snap = await this.store.load();
-        snap.accounts.forEach((r) => this.accounts.set(r.id, r));
-        snap.transactions.forEach((r) => this.transactions.set(r.id, r));
+        snap.accounts.forEach((r) => this.accounts.set(r.id, withAccountDefaults(r)));
+        snap.transactions.forEach((r) => this.transactions.set(r.id, withEntryDefaults(r)));
         snap.settings.forEach((r) => this.settings.set(r.key, r));
         this.meta = snap.meta;
+        if (this.meta.schema !== SCHEMA_VERSION) {
+            // The version that filled this copy ignored newer columns: download everything once more.
+            this.meta = { ...this.meta, cursor: 0, schema: SCHEMA_VERSION };
+            await this.store.write({ meta: this.meta });
+        }
         this.status = { ...this.status, lastSyncedAt: this.meta.lastSyncedAt, pending: this.countPending() };
         this.changed();
     }
@@ -214,8 +235,8 @@ export class SyncedRepo {
         await this.mutate(() => {
             this.assertUniqueName(trimmed);
             const now = Date.now();
-            const account: AccountRow = { id: this.newId(), name: trimmed, icon, updated_at: now, deleted: 0, dirty: 1 };
-            const txs: TransactionRow[] = balance !== 0 ? [this.newTransaction(account, balance, 'Initial setup balance', now)] : [];
+            const account: AccountRow = { id: this.newId(), kind: 'tab', name: trimmed, icon, updated_at: now, deleted: 0, dirty: 1 };
+            const txs: TransactionRow[] = balance !== 0 ? [{ ...this.newTransaction(account, balance, 'Initial setup balance', now), kind: 'opening' }] : [];
             return { accounts: [account], transactions: txs };
         });
     }
@@ -355,24 +376,27 @@ export class SyncedRepo {
         type Item = { kind: 'account' | 'transaction' | 'setting'; key: number | string; updatedAt: number; stmt: InStatement };
         const items: Item[] = [];
 
+        // An account's kind never changes, so an edit does not send it: a device that
+        // has not yet learned that this is a person cannot turn it back into a tab.
         for (const a of this.accounts.values()) if (a.dirty) items.push({
             kind: 'account', key: a.id, updatedAt: a.updated_at, stmt: {
-                sql: `INSERT INTO account (id, name, icon, updated_at, deleted, synced_at) VALUES (?, ?, ?, ?, ?, ${NOW_MS})
+                sql: `INSERT INTO account (id, name, icon, kind, updated_at, deleted, synced_at) VALUES (?, ?, ?, ?, ?, ?, ${NOW_MS})
                       ON CONFLICT(id) DO UPDATE SET name = excluded.name, icon = excluded.icon, updated_at = excluded.updated_at,
                           deleted = MAX(account.deleted, excluded.deleted), synced_at = excluded.synced_at
                       WHERE excluded.updated_at > account.updated_at OR excluded.deleted > account.deleted`,
-                args: [a.id, a.name, a.icon, a.updated_at, a.deleted],
+                args: [a.id, a.name, a.icon, a.kind, a.updated_at, a.deleted],
             },
         });
         for (const t of this.transactions.values()) if (t.dirty) items.push({
             kind: 'transaction', key: t.id, updatedAt: t.updated_at, stmt: {
-                sql: `INSERT INTO "transaction" (id, account_id, title, amount, category, date_added, created_at, updated_at, deleted, synced_at)
-                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${NOW_MS})
+                sql: `INSERT INTO "transaction" (id, account_id, title, amount, category, date_added, kind, tag, transfer_id, created_at, updated_at, deleted, synced_at)
+                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${NOW_MS})
                       ON CONFLICT(id) DO UPDATE SET account_id = excluded.account_id, title = excluded.title, amount = excluded.amount,
                           category = excluded.category, date_added = excluded.date_added, created_at = excluded.created_at,
+                          kind = excluded.kind, tag = excluded.tag, transfer_id = excluded.transfer_id,
                           updated_at = excluded.updated_at, deleted = MAX("transaction".deleted, excluded.deleted), synced_at = excluded.synced_at
                       WHERE excluded.updated_at > "transaction".updated_at OR excluded.deleted > "transaction".deleted`,
-                args: [t.id, t.account_id, t.title, t.amount, t.category, t.date_added, t.created_at, t.updated_at, t.deleted],
+                args: [t.id, t.account_id, t.title, t.amount, t.category, t.date_added, t.kind, t.tag, t.transfer_id, t.created_at, t.updated_at, t.deleted],
             },
         });
         for (const s of this.settings.values()) if (s.dirty) items.push({
@@ -426,8 +450,8 @@ export class SyncedRepo {
     private async pull(client: Client): Promise<number> {
         const since = Math.max(0, this.meta.cursor - PULL_OVERLAP_MS);
         const [acc, txs, sets, now] = await client.batch([
-            { sql: `SELECT id, name, icon, updated_at, deleted, synced_at FROM account WHERE synced_at >= ?`, args: [since] },
-            { sql: `SELECT id, account_id, title, amount, category, date_added, created_at, updated_at, deleted, synced_at FROM "transaction" WHERE synced_at >= ?`, args: [since] },
+            { sql: `SELECT id, name, icon, kind, updated_at, deleted, synced_at FROM account WHERE synced_at >= ?`, args: [since] },
+            { sql: `SELECT id, account_id, title, amount, category, date_added, kind, tag, transfer_id, created_at, updated_at, deleted, synced_at FROM "transaction" WHERE synced_at >= ?`, args: [since] },
             { sql: `SELECT key, value, updated_at, synced_at FROM settings WHERE synced_at >= ?`, args: [since] },
             `SELECT ${NOW_MS} AS now`,
         ], 'read');
@@ -472,21 +496,23 @@ export class SyncedRepo {
             }
         } else if (columns.includes('amount')) {
             for (const r of rows) {
-                const remote: TransactionRow = {
+                const remote = withEntryDefaults({
                     id: num(r.id), account_id: r.account_id == null ? null : num(r.account_id), title: str(r.title),
                     amount: num(r.amount), category: r.category == null ? null : str(r.category),
                     date_added: str(r.date_added) || 'not timed', created_at: num(r.created_at),
+                    kind: str(r.kind) as EntryKind, tag: r.tag == null ? null : str(r.tag),
+                    transfer_id: r.transfer_id == null ? null : num(r.transfer_id),
                     updated_at: num(r.updated_at), deleted: flag(r.deleted), dirty: 0,
-                };
+                });
                 const next = pick(this.transactions.get(remote.id), remote);
                 if (next) out.transactions.push(next);
             }
         } else {
             for (const r of rows) {
-                const remote: AccountRow = {
-                    id: num(r.id), name: str(r.name), icon: str(r.icon) || 'card',
+                const remote = withAccountDefaults({
+                    id: num(r.id), kind: str(r.kind) as AccountKind, name: str(r.name), icon: str(r.icon) || 'card',
                     updated_at: num(r.updated_at), deleted: flag(r.deleted), dirty: 0,
-                };
+                });
                 const next = pick(this.accounts.get(remote.id), remote);
                 if (next) out.accounts.push(next);
             }
@@ -538,6 +564,7 @@ export class SyncedRepo {
     private newTransaction(account: AccountRow, amount: number, title: string, now: number): TransactionRow {
         return {
             id: this.newId(), account_id: account.id, title, amount, category: account.name,
+            kind: 'normal', tag: null, transfer_id: null,
             date_added: formatNow(new Date(now)), created_at: now, updated_at: now, deleted: 0, dirty: 1,
         };
     }

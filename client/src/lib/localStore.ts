@@ -7,8 +7,12 @@
 
 export type Flag = 0 | 1;
 
+export type AccountKind = 'tab' | 'person';
+export type EntryKind = 'normal' | 'transfer' | 'opening';
+
 export type AccountRow = {
     id: number;
+    kind: AccountKind;
     name: string;
     icon: string;
     updated_at: number;
@@ -24,6 +28,11 @@ export type TransactionRow = {
     amount: number;
     category: string | null;
     date_added: string;
+    kind: EntryKind;
+    /** Category id the user picked for this entry, if any. */
+    tag: string | null;
+    /** Shared by the two entries of a transfer. */
+    transfer_id: number | null;
     created_at: number;
     updated_at: number;
     deleted: Flag;
@@ -42,6 +51,8 @@ export type SyncMeta = {
     cursor: number;
     /** Server time of the last successful sync, for display. */
     lastSyncedAt: number | null;
+    /** Schema version this copy was downloaded with. */
+    schema?: number;
 };
 
 export type LocalSnapshot = {

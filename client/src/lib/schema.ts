@@ -1,5 +1,5 @@
 /* =============================================================================
- * DATABASE SCHEMA (v2, sync-ready)
+ * DATABASE SCHEMA (v3, sync-ready)
  * Shared by the app (client/src/lib/sync.ts), the tests and seed/seed.py.
  *
  * Every row carries:
@@ -12,8 +12,8 @@
  *               other devices could not learn about the deletion.
  *
  * Balances are not stored per device: a tab's balance is the sum of its live
- * ledger entries. Ledger entries are only ever added or deleted, so offline
- * edits made on two devices always merge without losing money.
+ * ledger entries. An entry is edited as a whole row: if two devices edit the
+ * same entry offline, the later edit wins. Added entries always merge.
  * The account.balance column is still kept up to date on the server for the
  * seed script and for anyone reading the database directly.
  * ============================================================================= */
@@ -21,7 +21,7 @@
 /** Current server time in epoch milliseconds, evaluated inside the database. */
 export const NOW_MS = `CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)`;
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 const accountTable = (name: string) => `CREATE TABLE ${name} (
     id INTEGER PRIMARY KEY,
@@ -144,10 +144,28 @@ export const MIGRATE_V1_TO_V2: string[] = [
     ...LEGACY_TRIGGERS,
 ];
 
-export type SchemaState = 'empty' | 'v1' | 'v2';
+/**
+ * v3 adds, without touching existing values:
+ *   account.kind             'tab' or 'person' (someone who owes or is owed money)
+ *   transaction.kind         'normal', 'transfer' or 'opening' (a starting balance)
+ *   transaction.tag          the category id the user picked for this entry
+ *   transaction.transfer_id  shared by the two entries of one transfer
+ * Version 1.2.0 never mentions these columns, so its uploads leave them alone.
+ */
+export const MIGRATE_V2_TO_V3: string[] = [
+    `ALTER TABLE account ADD COLUMN kind TEXT NOT NULL DEFAULT 'tab'`,
+    `ALTER TABLE "transaction" ADD COLUMN kind TEXT NOT NULL DEFAULT 'normal'`,
+    `ALTER TABLE "transaction" ADD COLUMN tag TEXT`,
+    `ALTER TABLE "transaction" ADD COLUMN transfer_id INTEGER`,
+];
+
+export const CREATE_V3: string[] = [...CREATE_V2, ...MIGRATE_V2_TO_V3];
+
+export type SchemaState = 'empty' | 'v1' | 'v2' | 'v3';
 
 /** Classifies a database from the column names of its `account` table. */
 export function classifySchema(accountColumns: string[]): SchemaState {
     if (accountColumns.length === 0) return 'empty';
-    return accountColumns.includes('synced_at') ? 'v2' : 'v1';
+    if (!accountColumns.includes('synced_at')) return 'v1';
+    return accountColumns.includes('kind') ? 'v3' : 'v2';
 }

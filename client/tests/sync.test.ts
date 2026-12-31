@@ -7,46 +7,9 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { createClient, type Client } from '@libsql/client';
-import { startHranaServer } from './support/hrana-server.mjs';
-import { SyncedRepo, ensureRemoteSchema } from '../src/lib/sync.ts';
+import { boot, balances, createV1, device, sleep, withServer } from './support/devices.ts';
+import { ensureRemoteSchema } from '../src/lib/sync.ts';
 import { MemoryStore } from '../src/lib/localStore.ts';
-
-const TOKEN = 'test-token';
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-type Device = { repo: SyncedRepo; store: MemoryStore; client: Client; online: boolean };
-const liveDevices: Device[] = [];
-
-function device(url: string, store = new MemoryStore(), token = TOKEN): Device {
-    const d = { online: true } as Device;
-    d.store = store;
-    d.client = createClient({
-        url,
-        authToken: token,
-        fetch: ((input: any, init?: any) => (d.online ? fetch(input, init) : Promise.reject(new TypeError('fetch failed')))) as any,
-    });
-    d.repo = new SyncedRepo(store, d.client);
-    liveDevices.push(d);
-    return d;
-}
-
-async function boot(d: Device) {
-    await d.repo.init();
-    return d;
-}
-
-const balances = (d: Device) => Object.fromEntries(d.repo.getView().accounts.map((a) => [a.name, a.balance]));
-
-async function withServer(fn: (url: string, server: Awaited<ReturnType<typeof startHranaServer>>) => Promise<void>) {
-    const server = await startHranaServer({ token: TOKEN });
-    try {
-        await fn(server.url, server);
-    } finally {
-        liveDevices.splice(0).forEach((d) => d.repo.stop()); // cancel queued background syncs
-        await server.close();
-    }
-}
 
 test('two devices editing offline merge without losing money', () => withServer(async (url) => {
     const a = await boot(device(url));
@@ -208,14 +171,6 @@ test('rejects duplicate names among live tabs', () => withServer(async (url) => 
 
 // ---------------------------------------------------------------- migration
 
-function createV1(db: DatabaseSync) {
-    db.exec(`
-        CREATE TABLE account (id INTEGER NOT NULL, name VARCHAR(100) NOT NULL, balance FLOAT NOT NULL, icon VARCHAR(20), PRIMARY KEY (id), UNIQUE (name));
-        CREATE TABLE "transaction" (id INTEGER NOT NULL, title VARCHAR(100) NOT NULL, amount FLOAT NOT NULL, category VARCHAR(50), date_added VARCHAR(50) DEFAULT 'not timed', PRIMARY KEY (id));
-        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    `);
-}
-
 test('upgrades an existing v1 database without changing any balance', () => withServer(async (url, server) => {
     createV1(server.db);
     server.db.exec(`
@@ -242,7 +197,7 @@ test('upgrades an existing v1 database without changing any balance', () => with
     assert.equal(titles.length, 7);
 
     // Running the check again on an upgraded database is a no-op.
-    assert.equal(await ensureRemoteSchema(a.client), 'v2');
+    assert.equal(await ensureRemoteSchema(a.client), 'v3');
 
     // Server-side informational balances stay correct after new edits.
     await a.repo.adjustAccount(1, -20, 'snack');
