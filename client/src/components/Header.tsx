@@ -70,7 +70,7 @@ export function Header({ accountsCount, syncStatus, onSyncNow, onOpenLedger, onT
             {/* Header Controls */}
             <div className="flex flex-wrap md:justify-end items-center gap-2">
                 <SyncPill status={syncStatus} onSyncNow={onSyncNow} />
-                <div className="flex items-center gap-3 bg-neutral-900/40 px-3 py-2 border border-neutral-800/80 backdrop-blur-md rounded-xl shadow-lg shadow-black/30">
+                <div className="md:hidden flex items-center gap-3 bg-neutral-900/40 px-3 py-2 border border-neutral-800/80 backdrop-blur-md rounded-xl shadow-lg shadow-black/30">
                     <span className="font-medium text-neutral-400 text-sm">
                         Tabs: <strong className="text-neutral-200">{accountsCount}</strong>
                     </span>
