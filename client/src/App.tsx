@@ -17,7 +17,12 @@ import { AccountCard } from './components/AccountCard';
 import { EditAccountModal } from './components/EditAccountModal';
 import { ConnectDatabase } from './components/ConnectDatabase';
 import { ConfirmDialog, type ConfirmOptions } from './components/ConfirmDialog';
-import type { Account } from './types';
+import { EntryModal, type EntryPatch } from './components/EntryModal';
+import { TransferModal, type TransferValues } from './components/TransferModal';
+import { UndoToast } from './components/UndoToast';
+import { PeopleSection, owesText, type PersonMove } from './components/PeopleSection';
+import type { Account, Transaction } from './types';
+import { toDateInput } from './lib/dates';
 import { SyncedRepo, ensureRemoteSchema, friendlyError, type RepoView, type SyncStatus } from './lib/sync';
 import { IndexedDbStore, localStoreNameFor } from './lib/localStore';
 import { loadDbConfig, saveDbConfig, clearDbConfig, type DbConfig } from './lib/config';
@@ -59,6 +64,7 @@ function App() {
     const [errorMsg, setErrorMsg] = useState('');
 
     const accounts = view.accounts;
+    const people = view.people;
     const transactions = view.transactions;
     const layout = useMemo(() => reconcileLayout(view.layout, view.accounts), [view]);
 
@@ -71,6 +77,7 @@ function App() {
     // Isolated inline text inputs tracking the pending add/subtract amount per tab ID
     const [adjustAmounts, setAdjustAmounts] = useState<{ [key: number]: string }>({});
     const [adjustNotes, setAdjustNotes] = useState<{ [key: number]: string }>({});
+    const [adjustDays, setAdjustDays] = useState<{ [key: number]: string }>({});
     const [adjustingId, setAdjustingId] = useState<number | null>(null);
 
     // Dynamic horizontal page scroll progress tracker percentage
@@ -87,6 +94,13 @@ function App() {
     // Edit account states
     const [editingAccount, setEditingAccount] = useState<Account | null>(null);
     const [isEditingModalOpen, setIsEditingModalOpen] = useState(false);
+
+    // The ledger entry being edited, or a new transfer
+    const [editingEntry, setEditingEntry] = useState<Transaction | null>(null);
+    const [isTransferOpen, setIsTransferOpen] = useState(false);
+
+    // The last delete, for as long as it can be undone. `key` restarts the 6 seconds.
+    const [undo, setUndo] = useState<{ key: number; message: string; ids: number[] | null } | null>(null);
 
     // Pending yes/no question (in-app, because native dialogs break typing in Electron)
     const [confirmRequest, setConfirmRequest] = useState<(ConfirmOptions & { resolve: (ok: boolean) => void }) | null>(null);
@@ -303,9 +317,10 @@ function App() {
         try {
             setAdjustingId(accountId);
             setErrorMsg('');
-            await requireRepo().adjustAccount(accountId, finalAmount, note);
+            await requireRepo().adjustAccount(accountId, finalAmount, note, { day: adjustDays[accountId] });
             setAdjustAmounts(prev => ({ ...prev, [accountId]: '' }));
             setAdjustNotes(prev => ({ ...prev, [accountId]: '' }));
+            setAdjustDays(({ [accountId]: _, ...rest }) => rest);
         } catch (err: any) {
             setErrorMsg(err?.message || 'Failed to update balance.');
         } finally {
@@ -327,11 +342,65 @@ function App() {
         await requireRepo().updateAccount(accountId, name, icon);
     };
 
-    const handleDeleteTransaction = async (txId: number) => {
+    /** A message at the bottom of the screen, visible over the ledger. With ids, it offers Undo. */
+    const showToast = (message: string, ids: number[] | null = null) =>
+        setUndo(prev => ({ key: (prev?.key ?? 0) + 1, message, ids }));
+
+    const handleDeleteTransaction = async (tx: Transaction) => {
         try {
-            await requireRepo().deleteTransaction(txId);
+            const ids = await requireRepo().deleteTransaction(tx.id);
+            showToast(`Deleted "${tx.title}"`, ids);
         } catch (err: any) {
-            setErrorMsg(err?.message || 'Failed to remove trace record.');
+            showToast(err?.message || 'Could not delete the entry.');
+        }
+    };
+
+    const handleUndo = async () => {
+        const ids = undo?.ids;
+        setUndo(null);
+        if (!ids) return;
+        try {
+            await requireRepo().undoDelete(ids);
+        } catch (err: any) {
+            showToast(`Could not undo: ${err?.message || 'unknown error'}`);
+        }
+    };
+
+    /** The entry's transfer as the transfer dialog needs it, or null when its other side is in a deleted tab. */
+    const transferOf = (tx: Transaction) => {
+        const sides = transactions.filter(t => t.transferId === tx.transferId);
+        const from = sides.find(t => t.amount < 0);
+        const to = sides.find(t => t.amount >= 0);
+        if (from?.account_id == null || to?.account_id == null) return null;
+        return { fromId: from.account_id, toId: to.account_id, amount: to.amount, note: tx.title, date: tx.date };
+    };
+
+    // These throw on failure so the dialog can show the message.
+    const handleSaveEntry = (patch: EntryPatch) => requireRepo().updateTransaction(editingEntry!.id, patch);
+    const handleSaveTransfer = (values: TransferValues) => (editingEntry
+        ? requireRepo().updateTransfer(editingEntry.transferId!, values)
+        : requireRepo().addTransfer(values));
+
+    const closeEntryDialog = useCallback(() => {
+        setEditingEntry(null);
+        setIsTransferOpen(false);
+    }, []);
+
+    const handlePersonMove = async (person: Account, { action, amount, note, day, tabId }: PersonMove) => {
+        const r = requireRepo();
+        if (action === 'paid') await r.adjustAccount(person.id, -amount, note, { day });
+        else if (action === 'gave') await r.addTransfer({ fromId: tabId!, toId: person.id, amount, note, day });
+        else await r.addTransfer({ fromId: person.id, toId: tabId!, amount, note, day });
+    };
+
+    const handleDeletePerson = async (person: Account) => {
+        const text = owesText(person.balance);
+        const debt = person.balance === 0 ? '' : `${person.name} is not settled: ${text[0].toLowerCase()}${text.slice(1)}.\n\n`;
+        if (!await askConfirm({ title: 'Delete person', message: `${debt}Delete "${person.name}" and their entries? Your tabs keep their balances.`, confirmLabel: 'Delete' })) return;
+        try {
+            await requireRepo().deleteAccount(person.id);
+        } catch (err: any) {
+            setErrorMsg(err?.message || 'Could not delete the person.');
         }
     };
 
@@ -428,6 +497,7 @@ function App() {
                     syncStatus={syncStatus}
                     onSyncNow={syncNow}
                     onOpenLedger={() => setIsLedgerOpen(true)}
+                    onTransfer={accounts.length + people.length >= 2 ? () => setIsTransferOpen(true) : undefined}
                     onOpenSettings={() => setIsSettingsOpen(true)}
                 />
 
@@ -523,10 +593,12 @@ function App() {
                                                             isAdjusting={adjustingId === account.id}
                                                             amountVal={adjustAmounts[account.id] || ''}
                                                             noteVal={adjustNotes[account.id] || ''}
+                                                            dayVal={adjustDays[account.id] ?? toDateInput(Date.now())}
                                                             isDragged={draggedItem?.gIdx === groupIndex && draggedItem?.tIdx === tabIndex}
                                                             isDragOver={dragOverGroupIndex === groupIndex && dragOverTabIndex === tabIndex}
                                                             setAdjustAmounts={(val) => setAdjustAmounts({ ...adjustAmounts, [account.id]: val })}
                                                             setAdjustNotes={(val) => setAdjustNotes({ ...adjustNotes, [account.id]: val })}
+                                                            setAdjustDay={(val) => setAdjustDays({ ...adjustDays, [account.id]: val })}
                                                             handleAdjustBalance={handleAdjustBalance}
                                                             handleDeleteAccount={handleDeleteAccount}
                                                             handleDragStart={handleDragStart}
@@ -553,6 +625,18 @@ function App() {
                             newAccIcon={newAccIcon} setNewAccIcon={setNewAccIcon}
                             isCreatingAcc={isCreatingAcc} handleCreateAccount={handleCreateAccount}
                         />
+
+                        <PeopleSection
+                            people={people}
+                            accounts={accounts}
+                            onAdd={(name, balance) => requireRepo().addAccount(name, balance, 'card', 'person')}
+                            onMove={handlePersonMove}
+                            onRename={(person) => {
+                                setEditingAccount(person);
+                                setIsEditingModalOpen(true);
+                            }}
+                            onDelete={handleDeletePerson}
+                        />
                     </>
                 )}
             </div>
@@ -562,8 +646,22 @@ function App() {
                 setIsLedgerOpen={setIsLedgerOpen}
                 transactions={transactions}
                 handleDeleteTransaction={handleDeleteTransaction}
-                askConfirm={askConfirm}
+                onEdit={setEditingEntry}
             />
+
+            {editingEntry && editingEntry.kind !== 'transfer' && (
+                <EntryModal key={editingEntry.id} entry={editingEntry} accounts={accounts} people={people} onSave={handleSaveEntry} onClose={closeEntryDialog} />
+            )}
+            {(isTransferOpen || editingEntry?.kind === 'transfer') && (
+                <TransferModal
+                    editing={editingEntry && transferOf(editingEntry)}
+                    locked={!!editingEntry && !transferOf(editingEntry)}
+                    accounts={accounts}
+                    people={people}
+                    onSave={handleSaveTransfer}
+                    onClose={closeEntryDialog}
+                />
+            )}
 
             <EditAccountModal
                 isOpen={isEditingModalOpen}
@@ -583,6 +681,10 @@ function App() {
                     onDisconnect={dbConfig ? handleDisconnect : undefined}
                     onClose={dbConfig ? () => setIsSettingsOpen(false) : undefined}
                 />
+            )}
+
+            {undo && (
+                <UndoToast key={undo.key} message={undo.message} onUndo={undo.ids ? handleUndo : undefined} onExpire={() => setUndo(null)} />
             )}
 
             {confirmRequest && (

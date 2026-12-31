@@ -1,4 +1,4 @@
-import { Activity, History, Database, Cloud, CloudOff, RefreshCw, AlertTriangle } from 'lucide-react';
+import { Activity, ArrowLeftRight, History, Database, Cloud, CloudOff, RefreshCw, AlertTriangle } from 'lucide-react';
 import type { SyncStatus } from '../lib/sync';
 
 interface HeaderProps {
@@ -6,6 +6,8 @@ interface HeaderProps {
     syncStatus: SyncStatus;
     onSyncNow: () => void;
     onOpenLedger: () => void;
+    /** Undefined while there are not two places to move money between. */
+    onTransfer?: () => void;
     onOpenSettings: () => void;
 }
 
@@ -46,7 +48,7 @@ function SyncPill({ status, onSyncNow }: { status: SyncStatus; onSyncNow: () => 
     );
 }
 
-export function Header({ accountsCount, syncStatus, onSyncNow, onOpenLedger, onOpenSettings }: HeaderProps) {
+export function Header({ accountsCount, syncStatus, onSyncNow, onOpenLedger, onTransfer, onOpenSettings }: HeaderProps) {
     return (
         <header className="flex md:flex-row flex-col justify-between md:items-center gap-4 pb-6 border-neutral-800/50 border-b">
             <div className="flex items-center gap-4">
@@ -71,6 +73,15 @@ export function Header({ accountsCount, syncStatus, onSyncNow, onOpenLedger, onO
                         Tabs: <strong className="text-neutral-200">{accountsCount}</strong>
                     </span>
                 </div>
+                <button
+                    onClick={onTransfer}
+                    disabled={!onTransfer}
+                    title={onTransfer ? 'Move money between tabs' : 'Add a second tab first'}
+                    className="flex items-center gap-2 bg-neutral-900/60 hover:bg-neutral-800/80 disabled:opacity-40 px-4 py-2 border border-neutral-800 backdrop-blur-md rounded-xl font-medium text-neutral-200 hover:text-white text-sm shadow-md transition-all cursor-pointer disabled:pointer-events-none"
+                >
+                    <ArrowLeftRight className="w-4 h-4" />
+                    Transfer
+                </button>
                 <button
                     onClick={onOpenLedger}
                     className="flex items-center gap-2 bg-neutral-900/60 hover:bg-neutral-800/80 px-4 py-2 border border-neutral-800 backdrop-blur-md rounded-xl font-medium text-neutral-200 hover:text-white text-sm shadow-md transition-all cursor-pointer"

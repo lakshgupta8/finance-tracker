@@ -19,7 +19,7 @@ export function HeroBanner({ accounts, totalBalance }: HeroBannerProps) {
                         <LayoutDashboard className="w-4 h-4 text-emerald-400" />
                         <span>Overall Combined Total</span>
                     </div>
-                    <div className={`text-4xl sm:text-5xl md:text-6xl font-extrabold tracking-tight break-all transition-all duration-300 ${totalBalance >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                    <div data-testid="total" className={`text-4xl sm:text-5xl md:text-6xl font-extrabold tracking-tight break-all transition-all duration-300 ${totalBalance >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                         ₹{totalBalance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </div>
                     <p className="mt-4 max-w-sm text-neutral-400 text-sm leading-relaxed">

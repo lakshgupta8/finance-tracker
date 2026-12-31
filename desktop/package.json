@@ -10,6 +10,7 @@
   "scripts": {
     "sync": "node scripts/sync-web.mjs",
     "start": "npm run sync && electron .",
+    "e2e": "electron scripts/e2e.cjs",
     "build": "npm run sync && node scripts/build-win.mjs"
   },
   "build": {

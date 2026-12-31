@@ -31,7 +31,7 @@ export function EditAccountModal({ isOpen, onClose, account, onSave }: EditAccou
         e.preventDefault();
         const trimmedName = name.trim();
         if (!trimmedName) {
-            setErrorMsg('Place/Account name cannot be empty.');
+            setErrorMsg('The name cannot be empty.');
             return;
         }
 
@@ -60,7 +60,7 @@ export function EditAccountModal({ isOpen, onClose, account, onSave }: EditAccou
             <div className="fixed top-1/2 left-1/2 z-50 -translate-x-1/2 -translate-y-1/2 w-[calc(100%-2rem)] max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto p-5 sm:p-6 bg-neutral-950 border border-neutral-800/80 rounded-3xl shadow-2xl animate-scale-up">
                 <div className="flex justify-between items-center mb-6">
                     <h3 className="font-bold text-neutral-200 text-lg flex items-center gap-2">
-                        <span>Edit Money Tab</span>
+                        <span>{account.kind === 'person' ? 'Edit Person' : 'Edit Money Tab'}</span>
                     </h3>
                     <button
                         onClick={onClose}
@@ -79,7 +79,7 @@ export function EditAccountModal({ isOpen, onClose, account, onSave }: EditAccou
                 <form onSubmit={handleSubmit} className="space-y-5">
                     <div>
                         <label className="block mb-2 font-medium text-[11px] text-neutral-500 uppercase tracking-wider">
-                            Place / Account Name
+                            {account.kind === 'person' ? 'Name' : 'Place / Account Name'}
                         </label>
                         <input
                             type="text"
@@ -90,7 +90,7 @@ export function EditAccountModal({ isOpen, onClose, account, onSave }: EditAccou
                         />
                     </div>
 
-                    <div>
+                    {account.kind === 'tab' && <div>
                         <label className="block mb-3 font-medium text-[11px] text-neutral-500 uppercase tracking-wider">
                             Select Tab Icon
                         </label>
@@ -113,7 +113,7 @@ export function EditAccountModal({ isOpen, onClose, account, onSave }: EditAccou
                                 );
                             })}
                         </div>
-                    </div>
+                    </div>}
 
                     <div className="flex gap-3 pt-2">
                         <button
