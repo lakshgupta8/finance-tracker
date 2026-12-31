@@ -20,7 +20,7 @@ import type { Account, Transaction } from '../types';
 import {
     CREATE_V3, MIGRATE_V1_TO_V2, MIGRATE_V2_TO_V3, NOW_MS, RECOMPUTE_BALANCES_SQL, SCHEMA_VERSION, classifySchema, type SchemaState,
 } from './schema.ts';
-import { entryDate, formatNow } from './dates.ts';
+import { entryDate, entryTimestamp, formatNow, toDateInput } from './dates.ts';
 import {
     EMPTY_META, type AccountKind,
     type AccountRow, type EntryKind, type Flag, type LocalStore, type SettingRow, type SyncMeta, type TransactionRow,
@@ -40,7 +40,10 @@ export type SyncStatus = {
 };
 
 export type RepoView = {
+    /** Tabs. */
     accounts: Account[];
+    /** People who owe money (positive balance) or are owed (negative). Not part of the total. */
+    people: Account[];
     transactions: Transaction[];
     layout: number[][] | null;
     /** True until this device has completed its first download. */
@@ -87,6 +90,13 @@ const num = (v: unknown): number => (typeof v === 'bigint' ? Number(v) : Number(
 const str = (v: unknown): string => (v == null ? '' : String(v));
 const flag = (v: unknown): Flag => (num(v) ? 1 : 0);
 const round2 = (n: number) => Math.round(n * 100) / 100;
+
+const defaultNote = (amount: number) => (amount >= 0 ? 'Added funds' : 'Spent funds');
+
+function assertTransfer(fromId: number, toId: number, amount: number): void {
+    if (fromId === toId) throw new Error('Choose two different accounts');
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error('Enter an amount greater than zero');
+}
 
 /** Fills in columns that rows from an older version do not have. */
 function withAccountDefaults(r: AccountRow): AccountRow {
@@ -135,6 +145,8 @@ export class SyncedRepo {
     private rerun = false;
     private schemaReady = false;
     private lastId = 0;
+    /** Deleted entries already brought back, so a double tap restores them once. */
+    private undone = new Set<number>();
 
     private timer: ReturnType<typeof setTimeout> | null = null;
     private interval: ReturnType<typeof setInterval> | null = null;
@@ -221,7 +233,7 @@ export class SyncedRepo {
             };
         });
 
-        const accounts: Account[] = liveAccounts
+        const everyone: Account[] = liveAccounts
             .sort((a, b) => a.id - b.id)
             .map((a) => ({ id: a.id, kind: a.kind, name: a.name, icon: a.icon, balance: round2(balances.get(a.id) ?? 0) }));
 
@@ -234,20 +246,22 @@ export class SyncedRepo {
             } catch { /* ignore a corrupt layout */ }
         }
 
-        this.view = { accounts, transactions, layout, neverSynced: this.meta.lastSyncedAt == null };
+        const accounts = everyone.filter((a) => a.kind === 'tab');
+        const people = everyone.filter((a) => a.kind === 'person');
+        this.view = { accounts, people, transactions, layout, neverSynced: this.meta.lastSyncedAt == null };
         return this.view;
     }
 
     // ---------------------------------------------------------------- writing
 
-    async addAccount(name: string, balance: number, icon: string): Promise<void> {
+    async addAccount(name: string, balance: number, icon: string, kind: AccountKind = 'tab'): Promise<void> {
         const trimmed = name.trim();
         if (!trimmed) throw new Error('Place/Account name cannot be empty');
         if (!Number.isFinite(balance)) throw new Error('Initial balance must be a valid finite numeric value');
         await this.mutate(() => {
-            this.assertUniqueName(trimmed);
+            this.assertUniqueName(trimmed, kind);
             const now = Date.now();
-            const account: AccountRow = { id: this.newId(), kind: 'tab', name: trimmed, icon, updated_at: now, deleted: 0, dirty: 1 };
+            const account: AccountRow = { id: this.newId(), kind, name: trimmed, icon, updated_at: now, deleted: 0, dirty: 1 };
             const txs: TransactionRow[] = balance !== 0 ? [{ ...this.newTransaction(account, balance, 'Initial setup balance', now), kind: 'opening' }] : [];
             return { accounts: [account], transactions: txs };
         });
@@ -258,7 +272,7 @@ export class SyncedRepo {
         if (!trimmed) throw new Error('Place/Account name cannot be empty');
         await this.mutate(() => {
             const cur = this.liveAccount(id);
-            this.assertUniqueName(trimmed, id);
+            this.assertUniqueName(trimmed, cur.kind, id);
             return { accounts: [{ ...cur, name: trimmed, icon, updated_at: this.bump(cur.updated_at), dirty: 1 }] };
         });
     }
@@ -270,20 +284,117 @@ export class SyncedRepo {
         });
     }
 
-    async adjustAccount(id: number, amount: number, note: string): Promise<void> {
+    async adjustAccount(id: number, amount: number, note: string, opts: { day?: string; tag?: string | null } = {}): Promise<void> {
         if (!Number.isFinite(amount)) throw new Error('Adjustment amount must be a valid finite number');
         await this.mutate(() => {
             const account = this.liveAccount(id);
-            const title = note.trim() || (amount >= 0 ? 'Added funds' : 'Spent funds');
-            return { transactions: [this.newTransaction(account, amount, title, Date.now())] };
+            const row = this.newTransaction(account, amount, note.trim() || defaultNote(amount), entryTimestamp(opts.day));
+            return { transactions: [{ ...row, tag: opts.tag ?? null }] };
         });
     }
 
-    async deleteTransaction(id: number): Promise<void> {
+    /** Edits an ordinary or starting-balance entry. Fields left out stay as they are. */
+    async updateTransaction(
+        id: number, patch: { title?: string; amount?: number; day?: string; accountId?: number; tag?: string | null },
+    ): Promise<void> {
         await this.mutate(() => {
-            const cur = this.transactions.get(id);
-            if (!cur || cur.deleted) throw new Error('Transaction not found');
-            return { transactions: [{ ...cur, deleted: 1, updated_at: this.bump(cur.updated_at), dirty: 1 }] };
+            const cur = this.liveTransaction(id);
+            if (cur.kind === 'transfer') throw new Error('Edit this as a transfer');
+            const amount = patch.amount ?? cur.amount;
+            if (!Number.isFinite(amount) || amount === 0) throw new Error('Enter an amount greater than zero');
+            const next: TransactionRow = { ...cur, amount, updated_at: this.bump(cur.updated_at), dirty: 1 };
+            if (patch.title !== undefined) next.title = patch.title.trim() || defaultNote(amount);
+            if (patch.tag !== undefined) next.tag = patch.tag;
+            if (patch.accountId !== undefined && patch.accountId !== cur.account_id) {
+                const account = this.liveAccount(patch.accountId);
+                next.account_id = account.id;
+                next.category = account.name;
+            }
+            return { transactions: [{ ...next, ...this.newDate(cur, patch.day) }] };
+        });
+    }
+
+    /** Moves money between two tabs or people. Recorded as one entry on each side. */
+    async addTransfer(t: { fromId: number; toId: number; amount: number; note?: string; day?: string }): Promise<void> {
+        assertTransfer(t.fromId, t.toId, t.amount);
+        await this.mutate(() => {
+            const from = this.liveAccount(t.fromId);
+            const to = this.liveAccount(t.toId);
+            const when = entryTimestamp(t.day);
+            const title = t.note?.trim() || 'Transfer';
+            const link = { kind: 'transfer' as const, transfer_id: this.newId() };
+            return {
+                transactions: [
+                    { ...this.newTransaction(from, -t.amount, title, when), ...link },
+                    { ...this.newTransaction(to, t.amount, title, when), ...link },
+                ],
+            };
+        });
+    }
+
+    async updateTransfer(
+        transferId: number, patch: { fromId?: number; toId?: number; amount?: number; note?: string; day?: string },
+    ): Promise<void> {
+        await this.mutate(() => {
+            const sides = this.transferSides(transferId);
+            if (sides.length === 0) throw new Error('Transaction not found');
+            const out = sides.find((s) => s.amount < 0);
+            const into = sides.find((s) => s.amount >= 0);
+            if (!out || !into || [out, into].some((s) => s.account_id == null || this.accounts.get(s.account_id)?.deleted !== 0)) {
+                throw new Error('The other side of this transfer is in a deleted tab');
+            }
+            const from = this.liveAccount(patch.fromId ?? out.account_id!);
+            const to = this.liveAccount(patch.toId ?? into.account_id!);
+            const amount = patch.amount ?? into.amount;
+            assertTransfer(from.id, to.id, amount);
+            // Both sides carry the same edit time, so whichever edit wins, wins on both.
+            const shared = {
+                ...(patch.note !== undefined && { title: patch.note.trim() || 'Transfer' }),
+                ...this.newDate(out, patch.day),
+                updated_at: Math.max(this.bump(out.updated_at), this.bump(into.updated_at)),
+                dirty: 1 as const,
+            };
+            return {
+                transactions: [
+                    { ...out, ...shared, account_id: from.id, category: from.name, amount: -amount },
+                    { ...into, ...shared, account_id: to.id, category: to.name, amount },
+                ],
+            };
+        });
+    }
+
+    /** Deletes an entry, or both sides of a transfer. Returns the ids to pass to undoDelete(). */
+    async deleteTransaction(id: number): Promise<number[]> {
+        let ids: number[] = [];
+        await this.mutate(() => {
+            const cur = this.liveTransaction(id);
+            const rows = cur.transfer_id == null ? [cur] : this.transferSides(cur.transfer_id);
+            // A side in an already deleted tab is gone for good: undo should not wait for that tab.
+            ids = rows.filter((r) => r.account_id == null || !this.accounts.get(r.account_id)?.deleted).map((r) => r.id);
+            return { transactions: rows.map((r) => ({ ...r, deleted: 1, updated_at: this.bump(r.updated_at), dirty: 1 })) };
+        });
+        return ids;
+    }
+
+    /**
+     * Brings deleted entries back as copies under new ids. The deleted rows stay
+     * deleted, because in a sync a deletion always wins.
+     */
+    async undoDelete(ids: number[]): Promise<void> {
+        await this.mutate(() => {
+            const rows = ids.filter((id) => !this.undone.has(id)).map((id) => this.transactions.get(id));
+            if (rows.some((r) => !r?.deleted)) throw new Error('Transaction not found');
+            const links = new Map<number, number>();
+            const copies = (rows as TransactionRow[]).map((r): TransactionRow => {
+                const account = r.account_id == null ? null : this.liveAccount(r.account_id);
+                if (r.transfer_id != null && !links.has(r.transfer_id)) links.set(r.transfer_id, this.newId());
+                return {
+                    ...r, id: this.newId(), category: account?.name ?? r.category, deleted: 0, dirty: 1, updated_at: Date.now(),
+                    transfer_id: r.transfer_id == null ? null : links.get(r.transfer_id)!,
+                };
+            });
+            ids.forEach((id) => this.undone.add(id));
+            return { transactions: copies };
         });
     }
 
@@ -565,19 +676,37 @@ export class SyncedRepo {
         return cur;
     }
 
-    private assertUniqueName(name: string, exceptId?: number): void {
+    private liveTransaction(id: number): TransactionRow {
+        const cur = this.transactions.get(id);
+        if (!cur || cur.deleted) throw new Error('Transaction not found');
+        return cur;
+    }
+
+    private transferSides(transferId: number): TransactionRow[] {
+        return [...this.transactions.values()].filter((t) => !t.deleted && t.transfer_id === transferId);
+    }
+
+    /** The date fields to change for an edit, or nothing when the day stays the same. */
+    private newDate(cur: TransactionRow, day: string | undefined): Partial<TransactionRow> {
+        const date = entryDate(cur);
+        if (day === undefined || (date != null && toDateInput(date) === day)) return {};
+        const when = entryTimestamp(day);
+        return { created_at: when, date_added: formatNow(new Date(when)) };
+    }
+
+    private assertUniqueName(name: string, kind: AccountKind, exceptId?: number): void {
         for (const a of this.accounts.values()) {
-            if (!a.deleted && a.id !== exceptId && a.name === name) {
-                throw new Error('A place of money with this name already exists');
+            if (!a.deleted && a.kind === kind && a.id !== exceptId && a.name === name) {
+                throw new Error(`A ${kind === 'person' ? 'person' : 'place of money'} with this name already exists`);
             }
         }
     }
 
-    private newTransaction(account: AccountRow, amount: number, title: string, now: number): TransactionRow {
+    private newTransaction(account: AccountRow, amount: number, title: string, when: number): TransactionRow {
         return {
             id: this.newId(), account_id: account.id, title, amount, category: account.name,
             kind: 'normal', tag: null, transfer_id: null,
-            date_added: formatNow(new Date(now)), created_at: now, updated_at: now, deleted: 0, dirty: 1,
+            date_added: formatNow(new Date(when)), created_at: when, updated_at: Date.now(), deleted: 0, dirty: 1,
         };
     }
 
