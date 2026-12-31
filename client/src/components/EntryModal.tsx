@@ -1,27 +1,31 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import type { Account, Transaction } from '../types';
+import { NONE, type Category } from '../lib/categories';
 import { toDateInput } from '../lib/dates';
 import { AccountOptions } from './AccountOptions';
 import { Field, FormError, Modal, inputCls, primaryButtonCls, secondaryButtonCls } from './Modal';
 
-export type EntryPatch = { title?: string; amount?: number; day?: string; accountId?: number };
+export type EntryPatch = { title?: string; amount?: number; day?: string; accountId?: number; categoryId?: string };
 
 interface EntryModalProps {
     entry: Transaction;
     accounts: Account[];
     people: Account[];
+    categories: Category[];
     onSave: (patch: EntryPatch) => Promise<void>;
     onClose: () => void;
 }
 
-export function EntryModal({ entry, accounts, people, onSave, onClose }: EntryModalProps) {
+export function EntryModal({ entry, accounts, people, categories, onSave, onClose }: EntryModalProps) {
     const originalDay = entry.date == null ? '' : toDateInput(entry.date);
     const [isIn, setIsIn] = useState(entry.amount >= 0);
     const [amount, setAmount] = useState(String(Math.abs(entry.amount)));
     const [note, setNote] = useState(entry.title);
     const [accountId, setAccountId] = useState(entry.account_id == null ? '' : String(entry.account_id));
     const [day, setDay] = useState(originalDay);
+    const originalCategory = entry.categoryId ?? NONE;
+    const [categoryId, setCategoryId] = useState(originalCategory);
     const [isSaving, setIsSaving] = useState(false);
     const [errorMsg, setErrorMsg] = useState('');
 
@@ -38,6 +42,7 @@ export function EntryModal({ entry, accounts, people, onSave, onClose }: EntryMo
                 ...(note !== entry.title && { title: note }),
                 ...(day !== originalDay && { day }),
                 ...(accountId && { accountId: Number(accountId) }),
+                ...(categoryId !== originalCategory && { categoryId }),
             });
             onClose();
         } catch (err: any) {
@@ -82,6 +87,17 @@ export function EntryModal({ entry, accounts, people, onSave, onClose }: EntryMo
                         <input type="date" max={toDateInput(Date.now())} value={day} onChange={(e) => setDay(e.target.value)} className={inputCls} />
                     </Field>
                 </div>
+                {entry.kind === 'normal' && (
+                    <div>
+                        <Field label="Category">
+                            <select value={categoryId} onChange={(e) => setCategoryId(e.target.value)} className={inputCls}>
+                                <option value={NONE}>Uncategorized</option>
+                                {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                            </select>
+                        </Field>
+                        <p className="mt-1.5 text-[11px] text-neutral-500">Also used for other entries with this note</p>
+                    </div>
+                )}
                 <div className="flex gap-3 pt-2">
                     <button type="button" onClick={onClose} className={secondaryButtonCls}>Cancel</button>
                     <button type="submit" disabled={isSaving} className={primaryButtonCls}>Save</button>

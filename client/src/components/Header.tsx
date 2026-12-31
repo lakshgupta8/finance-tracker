@@ -1,4 +1,4 @@
-import { Activity, ArrowLeftRight, History, Database, Cloud, CloudOff, RefreshCw, AlertTriangle } from 'lucide-react';
+import { Activity, ArrowLeftRight, ChartPie, History, Tags, Database, Cloud, CloudOff, RefreshCw, AlertTriangle } from 'lucide-react';
 import type { SyncStatus } from '../lib/sync';
 
 interface HeaderProps {
@@ -8,6 +8,8 @@ interface HeaderProps {
     onOpenLedger: () => void;
     /** Undefined while there are not two places to move money between. */
     onTransfer?: () => void;
+    onOpenSummary: () => void;
+    onOpenCategories: () => void;
     onOpenSettings: () => void;
 }
 
@@ -48,7 +50,7 @@ function SyncPill({ status, onSyncNow }: { status: SyncStatus; onSyncNow: () => 
     );
 }
 
-export function Header({ accountsCount, syncStatus, onSyncNow, onOpenLedger, onTransfer, onOpenSettings }: HeaderProps) {
+export function Header({ accountsCount, syncStatus, onSyncNow, onOpenLedger, onTransfer, onOpenSummary, onOpenCategories, onOpenSettings }: HeaderProps) {
     return (
         <header className="flex md:flex-row flex-col justify-between md:items-center gap-4 pb-6 border-neutral-800/50 border-b">
             <div className="flex items-center gap-4">
@@ -66,9 +68,9 @@ export function Header({ accountsCount, syncStatus, onSyncNow, onOpenLedger, onT
             </div>
 
             {/* Header Controls */}
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap md:justify-end items-center gap-2">
                 <SyncPill status={syncStatus} onSyncNow={onSyncNow} />
-                <div className="flex items-center gap-3 bg-neutral-900/40 px-4 py-2 border border-neutral-800/80 backdrop-blur-md rounded-xl shadow-lg shadow-black/30">
+                <div className="flex items-center gap-3 bg-neutral-900/40 px-3 py-2 border border-neutral-800/80 backdrop-blur-md rounded-xl shadow-lg shadow-black/30">
                     <span className="font-medium text-neutral-400 text-sm">
                         Tabs: <strong className="text-neutral-200">{accountsCount}</strong>
                     </span>
@@ -77,17 +79,32 @@ export function Header({ accountsCount, syncStatus, onSyncNow, onOpenLedger, onT
                     onClick={onTransfer}
                     disabled={!onTransfer}
                     title={onTransfer ? 'Move money between tabs' : 'Add a second tab first'}
-                    className="flex items-center gap-2 bg-neutral-900/60 hover:bg-neutral-800/80 disabled:opacity-40 px-4 py-2 border border-neutral-800 backdrop-blur-md rounded-xl font-medium text-neutral-200 hover:text-white text-sm shadow-md transition-all cursor-pointer disabled:pointer-events-none"
+                    className="flex items-center gap-2 bg-neutral-900/60 hover:bg-neutral-800/80 disabled:opacity-40 px-3 py-2 border border-neutral-800 backdrop-blur-md rounded-xl font-medium text-neutral-200 hover:text-white text-sm shadow-md transition-all cursor-pointer disabled:pointer-events-none"
                 >
                     <ArrowLeftRight className="w-4 h-4" />
                     Transfer
                 </button>
                 <button
                     onClick={onOpenLedger}
-                    className="flex items-center gap-2 bg-neutral-900/60 hover:bg-neutral-800/80 px-4 py-2 border border-neutral-800 backdrop-blur-md rounded-xl font-medium text-neutral-200 hover:text-white text-sm shadow-md transition-all cursor-pointer"
+                    className="flex items-center gap-2 bg-neutral-900/60 hover:bg-neutral-800/80 px-3 py-2 border border-neutral-800 backdrop-blur-md rounded-xl font-medium text-neutral-200 hover:text-white text-sm shadow-md transition-all cursor-pointer"
                 >
                     <History className="w-4 h-4" />
                     Ledger
+                </button>
+                <button
+                    onClick={onOpenSummary}
+                    className="flex items-center gap-2 bg-neutral-900/60 hover:bg-neutral-800/80 px-3 py-2 border border-neutral-800 backdrop-blur-md rounded-xl font-medium text-neutral-200 hover:text-white text-sm shadow-md transition-all cursor-pointer"
+                >
+                    <ChartPie className="w-4 h-4" />
+                    Summary
+                </button>
+                <button
+                    onClick={onOpenCategories}
+                    title="Categories"
+                    aria-label="Categories"
+                    className="flex items-center gap-2 bg-neutral-900/60 hover:bg-neutral-800/80 px-3 py-2 border border-neutral-800 backdrop-blur-md rounded-xl font-medium text-neutral-400 hover:text-white text-sm shadow-md transition-all cursor-pointer"
+                >
+                    <Tags className="w-4 h-4" />
                 </button>
                 <button
                     onClick={onOpenSettings}

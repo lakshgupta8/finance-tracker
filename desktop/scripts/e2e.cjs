@@ -197,6 +197,55 @@ async function entriesAndPeople() {
     await check('Bank is gone', `!document.querySelector('[data-testid=balance-Bank]')`);
 }
 
+async function categoriesAndSummary() {
+    console.log('Categories');
+    const food = `document.querySelector('[data-testid="category-Food"]')`;
+    await spend('Cash', '40', 'tea');
+    await openLedger();
+    await check('tea starts uncategorized', `document.querySelector('[aria-label="Edit tea"]').innerText.includes('Uncategorized')`);
+    await click(label('Edit tea'));
+    await choose(field('Category'), 'Food');
+    await shot('entry-category');
+    await click(inDialog('Save'));
+    await check('tea is Food', `document.querySelector('[aria-label="Edit tea"]').innerText.includes('Food')`);
+    await choose(label('Filter by category'), 'Food');
+    await check('the category filter works', `document.querySelectorAll('[aria-label^="Delete ledger entry"]').length === 1`);
+    await click(button('Clear Filters'));
+    await closeLedger();
+
+    await click(button('Summary'));
+    // On the 1st, yesterday's snacks (80) belong to the month before.
+    const out = localDay(-1).slice(0, 7) === localDay(0).slice(0, 7) ? '₹120.00' : '₹40.00';
+    await check('out is snacks and tea, not the transfers', `document.querySelector('[data-testid=summary-out]').innerText.includes(${S(out)})`);
+    await check('Food is 40', `${food}.innerText.includes('₹40.00')`);
+    await check('this month is marked unfinished', `document.querySelector('[role=dialog]').innerText.includes('so far')`);
+    await shot('summary');
+    await click(food);
+    await wait(550);
+    await check('tapping a category opens its entries', `document.querySelectorAll('[aria-label^="Delete ledger entry"]').length === 1`);
+    await click(button('Clear Filters'));
+    await closeLedger();
+
+    await spend('Cash', '25', 'Tea');
+    await openLedger();
+    await check('a second tea is Food by itself', `document.querySelector('[aria-label="Edit Tea"]').innerText.includes('Food')`);
+    await closeLedger();
+    await click(label('Categories'));
+    await type(label('Name of Food'), 'Eating out');
+    await click(label('Name of Rent')); // leaving the field saves it
+    await shot('category-settings');
+    await type(label('New category name'), 'eating OUT');
+    await click(inDialog('Add'));
+    await check('a duplicate name is refused', `document.querySelector('[role=dialog] [role=alert]').innerText.includes('already exists')`);
+    await click(label('Delete category Gifts'));
+    await click(`document.querySelector('[role=alertdialog] button:last-child')`);
+    await check('Gifts is gone', `!document.querySelector('[aria-label="Name of Gifts"]')`);
+    await click(label('Close Categories'));
+    await openLedger();
+    await check('both entries show the new name', `[...document.querySelectorAll('[aria-label="Edit tea"], [aria-label="Edit Tea"]')].filter((e) => e.innerText.includes('Eating out')).length === 2`);
+    await closeLedger();
+}
+
 app.whenReady().then(async () => {
     try {
         session.defaultSession.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(file|data|blob|devtools):/.test(d.url) }));
@@ -205,6 +254,7 @@ app.whenReady().then(async () => {
         await win.loadFile(INDEX);
         await check('the app opens offline', `document.querySelector('[data-testid=total]')`);
         await entriesAndPeople();
+        await categoriesAndSummary();
         if (SHOTS) {
             await shot('wide');
             win.setSize(420, 860);

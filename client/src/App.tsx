@@ -12,13 +12,15 @@ import { createClient } from '@libsql/client/web';
 import { Header } from './components/Header';
 import { HeroBanner } from './components/HeroBanner';
 import { CreateAccountForm } from './components/CreateAccountForm';
-import { LedgerSidebar } from './components/LedgerSidebar';
+import { LedgerSidebar, NO_FILTER, type LedgerFilter } from './components/LedgerSidebar';
 import { AccountCard } from './components/AccountCard';
 import { EditAccountModal } from './components/EditAccountModal';
 import { ConnectDatabase } from './components/ConnectDatabase';
 import { ConfirmDialog, type ConfirmOptions } from './components/ConfirmDialog';
 import { EntryModal, type EntryPatch } from './components/EntryModal';
 import { TransferModal, type TransferValues } from './components/TransferModal';
+import { SummaryPanel } from './components/SummaryPanel';
+import { CategorySettings } from './components/CategorySettings';
 import { UndoToast } from './components/UndoToast';
 import { PeopleSection, owesText, type PersonMove } from './components/PeopleSection';
 import type { Account, Transaction } from './types';
@@ -90,6 +92,11 @@ function App() {
 
     // UI toggles
     const [isLedgerOpen, setIsLedgerOpen] = useState(false);
+    const [ledgerFilter, setLedgerFilter] = useState<LedgerFilter>(NO_FILTER);
+    const [isSummaryOpen, setIsSummaryOpen] = useState(false);
+    const [isCategoriesOpen, setIsCategoriesOpen] = useState(false);
+    const closeSummary = useCallback(() => setIsSummaryOpen(false), []);
+    const closeCategories = useCallback(() => setIsCategoriesOpen(false), []);
 
     // Edit account states
     const [editingAccount, setEditingAccount] = useState<Account | null>(null);
@@ -376,7 +383,11 @@ function App() {
     };
 
     // These throw on failure so the dialog can show the message.
-    const handleSaveEntry = (patch: EntryPatch) => requireRepo().updateTransaction(editingEntry!.id, patch);
+    const handleSaveEntry = async ({ categoryId, ...patch }: EntryPatch) => {
+        await requireRepo().updateTransaction(editingEntry!.id, patch);
+        // After the edit, so the category is remembered for the new note
+        if (categoryId) await requireRepo().setEntryCategory(editingEntry!.id, categoryId);
+    };
     const handleSaveTransfer = (values: TransferValues) => (editingEntry
         ? requireRepo().updateTransfer(editingEntry.transferId!, values)
         : requireRepo().addTransfer(values));
@@ -498,6 +509,8 @@ function App() {
                     onSyncNow={syncNow}
                     onOpenLedger={() => setIsLedgerOpen(true)}
                     onTransfer={accounts.length + people.length >= 2 ? () => setIsTransferOpen(true) : undefined}
+                    onOpenSummary={() => setIsSummaryOpen(true)}
+                    onOpenCategories={() => setIsCategoriesOpen(true)}
                     onOpenSettings={() => setIsSettingsOpen(true)}
                 />
 
@@ -645,12 +658,15 @@ function App() {
                 isLedgerOpen={isLedgerOpen}
                 setIsLedgerOpen={setIsLedgerOpen}
                 transactions={transactions}
+                categories={view.categories}
+                filter={ledgerFilter}
+                setFilter={setLedgerFilter}
                 handleDeleteTransaction={handleDeleteTransaction}
                 onEdit={setEditingEntry}
             />
 
             {editingEntry && editingEntry.kind !== 'transfer' && (
-                <EntryModal key={editingEntry.id} entry={editingEntry} accounts={accounts} people={people} onSave={handleSaveEntry} onClose={closeEntryDialog} />
+                <EntryModal key={editingEntry.id} entry={editingEntry} accounts={accounts} people={people} categories={view.categories} onSave={handleSaveEntry} onClose={closeEntryDialog} />
             )}
             {(isTransferOpen || editingEntry?.kind === 'transfer') && (
                 <TransferModal
@@ -672,6 +688,27 @@ function App() {
                 account={editingAccount}
                 onSave={handleEditAccount}
             />
+
+            {isSummaryOpen && (
+                <SummaryPanel
+                    transactions={transactions}
+                    categories={view.categories}
+                    onOpenCategory={(id, month) => {
+                        setLedgerFilter({ category: id ?? 'NONE', month });
+                        setIsSummaryOpen(false);
+                        setIsLedgerOpen(true);
+                    }}
+                    onClose={closeSummary}
+                />
+            )}
+            {isCategoriesOpen && (
+                <CategorySettings
+                    categories={view.categories}
+                    onSave={(list) => requireRepo().saveCategories(list)}
+                    askConfirm={askConfirm}
+                    onClose={closeCategories}
+                />
+            )}
 
             {/* First-launch connect screen, or the settings dialog when already connected */}
             {(!dbConfig || isSettingsOpen) && (

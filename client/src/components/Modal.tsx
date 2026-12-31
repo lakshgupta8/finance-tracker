@@ -43,7 +43,7 @@ export function Modal({ title, onClose, children }: ModalProps) {
                 role="dialog"
                 aria-modal="true"
                 aria-label={title}
-                className="fixed top-1/2 left-1/2 z-50 -translate-x-1/2 -translate-y-1/2 w-[calc(100%-2rem)] max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto p-5 sm:p-6 bg-neutral-950 border border-neutral-800/80 rounded-3xl shadow-2xl animate-scale-up"
+                className="fixed top-1/2 left-1/2 z-50 -translate-x-1/2 -translate-y-1/2 w-[calc(100%-2rem)] max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto [color-scheme:dark] p-5 sm:p-6 bg-neutral-950 border border-neutral-800/80 rounded-3xl shadow-2xl animate-scale-up"
             >
                 <div className="flex justify-between items-center gap-3 mb-5">
                     <h3 className="min-w-0 font-bold text-neutral-200 text-lg truncate">{title}</h3>

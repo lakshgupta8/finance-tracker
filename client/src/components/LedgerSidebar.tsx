@@ -1,18 +1,28 @@
 import { useState, useEffect } from 'react';
 import { History, X, Activity, ArrowLeftRight, ArrowUpRight, ArrowDownRight, Trash2, Search } from 'lucide-react';
 import type { Transaction } from '../types';
+import type { Category } from '../lib/categories';
 import { formatNow } from '../lib/dates';
+import { monthKey } from '../lib/summary';
 import { money } from '../utils/money';
+import { monthName } from './SummaryPanel';
+
+/** `category` is ALL, NONE (Uncategorized) or a category id. */
+export type LedgerFilter = { category: string; month: string | null };
+export const NO_FILTER: LedgerFilter = { category: 'ALL', month: null };
 
 interface LedgerSidebarProps {
     isLedgerOpen: boolean;
     setIsLedgerOpen: (open: boolean) => void;
     transactions: Transaction[];
+    categories: Category[];
+    filter: LedgerFilter;
+    setFilter: (filter: LedgerFilter) => void;
     handleDeleteTransaction: (tx: Transaction) => void;
     onEdit: (tx: Transaction) => void;
 }
 
-export function LedgerSidebar({ isLedgerOpen, setIsLedgerOpen, transactions, handleDeleteTransaction, onEdit }: LedgerSidebarProps) {
+export function LedgerSidebar({ isLedgerOpen, setIsLedgerOpen, transactions, categories, filter, setFilter, handleDeleteTransaction, onEdit }: LedgerSidebarProps) {
     const [searchTerm, setSearchTerm] = useState('');
     const [selectedPlace, setSelectedPlace] = useState('ALL');
     const [visibleCount, setVisibleCount] = useState(50);
@@ -20,7 +30,7 @@ export function LedgerSidebar({ isLedgerOpen, setIsLedgerOpen, transactions, han
     // Reset visibility limit when search/filter criteria changes
     useEffect(() => {
         setVisibleCount(50);
-    }, [searchTerm, selectedPlace]);
+    }, [searchTerm, selectedPlace, filter]);
 
     // Places that have entries, by id: a tab and a person may share a name
     const places = [...new Map(transactions.map(t => [String(t.account_id), t.category]))];
@@ -36,7 +46,10 @@ export function LedgerSidebar({ isLedgerOpen, setIsLedgerOpen, transactions, han
     });
 
     const query = searchTerm.toLowerCase();
-    const filteredTransactions = rows.filter(tx =>
+    const inFilter = (tx: Transaction) =>
+        (filter.category === 'ALL' || (tx.kind === 'normal' && (tx.categoryId ?? 'NONE') === filter.category))
+        && (!filter.month || (tx.date != null && monthKey(tx.date) === filter.month));
+    const filteredTransactions = rows.filter(tx => inFilter(tx) &&
         [tx.title, tx.category, tx.counterpart ?? ''].some(text => text.toLowerCase().includes(query)));
 
     const displayedTransactions = filteredTransactions.slice(0, visibleCount);
@@ -72,11 +85,12 @@ export function LedgerSidebar({ isLedgerOpen, setIsLedgerOpen, transactions, han
                             <Activity className="w-3.5 h-3.5" />
                             {filteredTransactions.length} of {rows.length} Records
                         </span>
-                        {(searchTerm || selectedPlace !== 'ALL') && (
+                        {(searchTerm || selectedPlace !== 'ALL' || filter.category !== 'ALL' || filter.month) && (
                             <button
                                 onClick={() => {
                                     setSearchTerm('');
                                     setSelectedPlace('ALL');
+                                    setFilter(NO_FILTER);
                                 }}
                                 className="text-neutral-500 hover:text-indigo-400 font-bold text-[10px] uppercase tracking-wider transition-colors cursor-pointer"
                             >
@@ -98,7 +112,7 @@ export function LedgerSidebar({ isLedgerOpen, setIsLedgerOpen, transactions, han
                             />
                         </div>
 
-                        {/* Category Filter */}
+                        {/* Place Filter */}
                         <div>
                             <select
                                 value={selectedPlace}
@@ -111,6 +125,21 @@ export function LedgerSidebar({ isLedgerOpen, setIsLedgerOpen, transactions, han
                                     <option key={id} value={id}>{name}</option>
                                 ))}
                             </select>
+                        </div>
+
+                        {/* Category Filter */}
+                        <div className="sm:col-span-2">
+                            <select
+                                value={filter.category}
+                                aria-label="Filter by category"
+                                onChange={(e) => setFilter({ ...filter, category: e.target.value })}
+                                className="bg-neutral-950 px-3 py-2 border border-neutral-800/80 focus:border-indigo-500/80 focus:ring-2 focus:ring-indigo-500/20 rounded-xl focus:outline-none w-full text-neutral-200 text-sm sm:text-xs transition-all cursor-pointer"
+                            >
+                                <option value="ALL">All Categories</option>
+                                <option value="NONE">Uncategorized</option>
+                                {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                            </select>
+                            {filter.month && <p className="mt-2 text-neutral-400 text-xs">Only {monthName(filter.month)}</p>}
                         </div>
                     </div>
                 </div>
@@ -158,6 +187,7 @@ export function LedgerSidebar({ isLedgerOpen, setIsLedgerOpen, transactions, han
                                                 {isTransfer
                                                     ? <strong className="text-neutral-400">{from} → {to}</strong>
                                                     : <strong className="text-neutral-400">{tx.category}</strong>}
+                                                {tx.kind === 'normal' && <> · {categories.find(c => c.id === tx.categoryId)?.name ?? 'Uncategorized'}</>}
                                             </span>
                                             <span className="block mt-0.5 pl-7 text-[11px] text-neutral-600">
                                                 {tx.date == null ? 'Undated' : formatNow(new Date(tx.date))}
