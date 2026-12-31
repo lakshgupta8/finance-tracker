@@ -9,7 +9,7 @@
 //     it references) is mirrored into an ASCII temp directory, built there, and
 //     the APK is copied back.
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -89,7 +89,9 @@ if (needsStaging) {
     console.log(`[build-apk] Non-ASCII project path detected; staging build in ${buildRoot}`);
     rmSync(buildRoot, { recursive: true, force: true });
     copyDir(androidDir, join(buildRoot, 'android'), new Set(['.gradle', 'build', '.idea', '.kotlin']));
-    copyDir(join(root, 'node_modules', '@capacitor', 'android'), join(buildRoot, 'node_modules', '@capacitor', 'android'));
+    // Capacitor and every plugin, as listed by `cap sync`
+    const settings = readFileSync(join(androidDir, 'capacitor.settings.gradle'), 'utf8');
+    for (const [, dir] of settings.matchAll(/new File\('\.\.\/(node_modules\/[^']+)'\)/g)) copyDir(join(root, dir), join(buildRoot, dir), new Set(['build', '.gradle']));
     if (existsSync(join(root, 'keystore'))) copyDir(join(root, 'keystore'), join(buildRoot, 'keystore'));
 }
 const workDir = join(buildRoot, 'android');

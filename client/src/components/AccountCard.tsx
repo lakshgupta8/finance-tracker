@@ -1,5 +1,6 @@
 import { GripHorizontal, Trash2, Plus, Minus, Pencil } from 'lucide-react';
 import type { Account } from '../types';
+import { toDateInput } from '../lib/dates';
 import { getIconComponent } from '../utils/icons';
 
 interface AccountCardProps {
@@ -11,10 +12,12 @@ interface AccountCardProps {
     isAdjusting: boolean;
     amountVal: string;
     noteVal: string;
+    dayVal: string;
     isDragged: boolean;
     isDragOver: boolean;
     setAdjustAmounts: (val: string) => void;
     setAdjustNotes: (val: string) => void;
+    setAdjustDay: (val: string) => void;
     handleAdjustBalance: (accountId: number, isAdd: boolean) => void;
     handleDeleteAccount: (accountId: number, accountName: string) => void;
     handleDragStart: (gIdx: number, tIdx: number) => void;
@@ -33,10 +36,12 @@ export function AccountCard({
     isAdjusting,
     amountVal,
     noteVal,
+    dayVal,
     isDragged,
     isDragOver,
     setAdjustAmounts,
     setAdjustNotes,
+    setAdjustDay,
     handleAdjustBalance,
     handleDeleteAccount,
     handleDragStart,
@@ -128,7 +133,7 @@ export function AccountCard({
                 {/* Isolated Live Current Balance Counter */}
                 <div className="bg-neutral-950/40 mb-4 sm:mb-6 p-3 sm:p-4 border border-white/2 rounded-2xl">
                     <div className="mb-1 font-medium text-neutral-500 text-xs uppercase tracking-wide">Current Balance</div>
-                    <div className={`text-2xl sm:text-3xl font-extrabold tracking-tight break-all ${account.balance >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                    <div data-testid={`balance-${account.name}`} className={`text-2xl sm:text-3xl font-extrabold tracking-tight break-all ${account.balance >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                         ₹{account.balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </div>
                 </div>
@@ -144,6 +149,7 @@ export function AccountCard({
                             <span className="top-1/2 left-4 absolute font-bold text-neutral-500 text-sm -translate-y-1/2">₹</span>
                             <input
                                 type="number"
+                                aria-label={`Amount for ${account.name}`}
                                 inputMode="decimal"
                                 step="any"
                                 placeholder="Amount"
@@ -156,12 +162,25 @@ export function AccountCard({
                         <div className="col-span-2 sm:col-span-1">
                             <input
                                 type="text"
+                                aria-label={`Note for ${account.name}`}
                                 placeholder="Note (optional)"
                                 value={noteVal}
                                 onChange={(e) => setAdjustNotes(e.target.value)}
                                 className="bg-neutral-950/60 px-3 py-2.5 border border-neutral-800/80 focus:border-emerald-500/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500/20 w-full font-medium text-neutral-200 text-base sm:text-sm transition-all placeholder-neutral-600"
                             />
                         </div>
+
+                        <label className="flex items-center gap-3 col-span-2 font-medium text-neutral-500 text-xs">
+                            <span className="shrink-0">Date</span>
+                            <input
+                                type="date"
+                                aria-label={`Date for ${account.name}`}
+                                max={toDateInput(Date.now())}
+                                value={dayVal}
+                                onChange={(e) => setAdjustDay(e.target.value)}
+                                className="bg-neutral-950/60 px-3 py-2 border border-neutral-800/80 focus:border-emerald-500/80 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500/20 w-full min-w-0 font-medium text-neutral-300 text-base sm:text-sm transition-all [color-scheme:dark]"
+                            />
+                        </label>
                     </div>
  
                     {/* Split Dedicated Inline Trigger Buttons */}
@@ -170,6 +189,7 @@ export function AccountCard({
                             type="button"
                             disabled={isAdjusting}
                             onClick={() => handleAdjustBalance(account.id, true)}
+                            aria-label={`Add to ${account.name}`}
                             className="flex justify-center items-center gap-2 bg-emerald-500/10 hover:bg-emerald-500/20 disabled:opacity-50 px-3 py-3 sm:py-2.5 border border-emerald-500/10 hover:border-emerald-500/30 rounded-xl font-bold text-emerald-400 text-sm active:scale-[0.98] transition-all duration-200 cursor-pointer disabled:pointer-events-none"
                         >
                             <Plus className="w-4 h-4" />
@@ -180,6 +200,7 @@ export function AccountCard({
                             type="button"
                             disabled={isAdjusting}
                             onClick={() => handleAdjustBalance(account.id, false)}
+                            aria-label={`Spend from ${account.name}`}
                             className="flex justify-center items-center gap-2 bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-50 px-3 py-3 sm:py-2.5 border border-rose-500/10 hover:border-rose-500/30 rounded-xl font-bold text-rose-400 text-sm active:scale-[0.98] transition-all duration-200 cursor-pointer disabled:pointer-events-none"
                         >
                             <Minus className="w-4 h-4" />

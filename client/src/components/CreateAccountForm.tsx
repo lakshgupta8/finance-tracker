@@ -32,6 +32,7 @@ export function CreateAccountForm({
                         <label className="block mb-2 font-medium text-[11px] text-neutral-500 uppercase tracking-wider">Place / Account Name</label>
                         <input
                             type="text"
+                            aria-label="New tab name"
                             placeholder="e.g., Hidden Wallet, Stock Port"
                             value={newAccName}
                             onChange={(e) => setNewAccName(e.target.value)}
@@ -43,6 +44,7 @@ export function CreateAccountForm({
                         <label className="block mb-2 font-medium text-[11px] text-neutral-500 uppercase tracking-wider">Starting Balance (₹)</label>
                         <input
                             type="number"
+                            aria-label="New tab starting balance"
                             inputMode="decimal"
                             step="any"
                             placeholder="0.00"

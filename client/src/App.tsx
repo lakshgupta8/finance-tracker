@@ -7,21 +7,34 @@
  * syncs with the shared hosted database in the background.
  * ============================================================================= */
 
-import React, { useEffect, useState, useRef, useMemo } from 'react';
+import React, { useCallback, useEffect, useState, useRef, useMemo } from 'react';
 import { createClient } from '@libsql/client/web';
 import { Header } from './components/Header';
 import { HeroBanner } from './components/HeroBanner';
 import { CreateAccountForm } from './components/CreateAccountForm';
-import { LedgerSidebar } from './components/LedgerSidebar';
+import { LedgerSidebar, NO_FILTER, type LedgerFilter } from './components/LedgerSidebar';
 import { AccountCard } from './components/AccountCard';
 import { EditAccountModal } from './components/EditAccountModal';
 import { ConnectDatabase } from './components/ConnectDatabase';
-import type { Account } from './types';
+import { ConfirmDialog, type ConfirmOptions } from './components/ConfirmDialog';
+import { EntryModal, type EntryPatch } from './components/EntryModal';
+import { TransferModal, type TransferValues } from './components/TransferModal';
+import { SummaryPanel } from './components/SummaryPanel';
+import { CategorySettings } from './components/CategorySettings';
+import { UndoToast } from './components/UndoToast';
+import { PeopleSection, owesText, type PersonMove } from './components/PeopleSection';
+import type { Account, Transaction } from './types';
+import { toDateInput } from './lib/dates';
 import { SyncedRepo, ensureRemoteSchema, friendlyError, type RepoView, type SyncStatus } from './lib/sync';
+import { toCsv } from './lib/csv';
+import { saveTextFile } from './lib/saveFile';
+import { useAutoCategorize } from './hooks/useAutoCategorize';
+import { notesToSort } from './lib/categorize';
+import { clearAiConfig, loadAiConfig, pickBackend, saveAiConfig, type AiConfig } from './lib/secretStore';
 import { IndexedDbStore, localStoreNameFor } from './lib/localStore';
 import { loadDbConfig, saveDbConfig, clearDbConfig, type DbConfig } from './lib/config';
 
-const EMPTY_VIEW: RepoView = { accounts: [], transactions: [], layout: null, neverSynced: true };
+const EMPTY_VIEW: RepoView = { accounts: [], people: [], transactions: [], layout: null, categories: [], rules: new Map(), neverSynced: true };
 const IDLE_STATUS: SyncStatus = { state: 'idle', pending: 0, lastSyncedAt: null, error: null };
 
 /** Applies the saved grouping to the live tabs: drops deleted ids, appends new tabs. */
@@ -47,7 +60,16 @@ function App() {
     // -------------------------------------------------------------------------
 
     // Hosted database connection (null => show the connect screen)
-    const [dbConfig, setDbConfig] = useState<DbConfig | null>(() => loadDbConfig());
+    // It is decrypted by the operating system, so it arrives a moment after the start.
+    const [dbConfig, setDbConfig] = useState<DbConfig | null>(null);
+    const [isConfigLoaded, setIsConfigLoaded] = useState(false);
+    useEffect(() => {
+        loadDbConfig().then(setDbConfig).finally(() => setIsConfigLoaded(true));
+        loadAiConfig().then(setAiConfig);
+    }, []);
+
+    // The user's Anthropic key, if they turned on automatic categories on this device
+    const [aiConfig, setAiConfig] = useState<AiConfig | null>(null);
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
     // Offline-first repository for the connected database, and what it currently shows
@@ -57,7 +79,14 @@ function App() {
     const [isLoading, setIsLoading] = useState(true);
     const [errorMsg, setErrorMsg] = useState('');
 
+    const autoCategorize = useAutoCategorize(repo, view, aiConfig);
+    const oldNoteCount = useMemo(
+        () => (aiConfig ? notesToSort(view.transactions, view.rules, view.categories).length : 0),
+        [aiConfig, view],
+    );
+
     const accounts = view.accounts;
+    const people = view.people;
     const transactions = view.transactions;
     const layout = useMemo(() => reconcileLayout(view.layout, view.accounts), [view]);
 
@@ -70,6 +99,7 @@ function App() {
     // Isolated inline text inputs tracking the pending add/subtract amount per tab ID
     const [adjustAmounts, setAdjustAmounts] = useState<{ [key: number]: string }>({});
     const [adjustNotes, setAdjustNotes] = useState<{ [key: number]: string }>({});
+    const [adjustDays, setAdjustDays] = useState<{ [key: number]: string }>({});
     const [adjustingId, setAdjustingId] = useState<number | null>(null);
 
     // Dynamic horizontal page scroll progress tracker percentage
@@ -82,10 +112,33 @@ function App() {
 
     // UI toggles
     const [isLedgerOpen, setIsLedgerOpen] = useState(false);
+    const [ledgerFilter, setLedgerFilter] = useState<LedgerFilter>(NO_FILTER);
+    /** A new key starts the ledger afresh, without an earlier search or place. */
+    const [ledgerKey, setLedgerKey] = useState(0);
+    const [isSummaryOpen, setIsSummaryOpen] = useState(false);
+    const [isCategoriesOpen, setIsCategoriesOpen] = useState(false);
+    const closeSummary = useCallback(() => setIsSummaryOpen(false), []);
+    const closeCategories = useCallback(() => setIsCategoriesOpen(false), []);
 
     // Edit account states
     const [editingAccount, setEditingAccount] = useState<Account | null>(null);
     const [isEditingModalOpen, setIsEditingModalOpen] = useState(false);
+
+    // The ledger entry being edited, or a new transfer
+    const [editingEntry, setEditingEntry] = useState<Transaction | null>(null);
+    const [isTransferOpen, setIsTransferOpen] = useState(false);
+
+    // The last delete, for as long as it can be undone. `key` restarts the 6 seconds.
+    const [undo, setUndo] = useState<{ key: number; message: string; ids: number[] | null } | null>(null);
+
+    // Pending yes/no question (in-app, because native dialogs break typing in Electron)
+    const [confirmRequest, setConfirmRequest] = useState<(ConfirmOptions & { resolve: (ok: boolean) => void }) | null>(null);
+    const askConfirm = (options: ConfirmOptions) =>
+        new Promise<boolean>(resolve => setConfirmRequest({ ...options, resolve }));
+    const answerConfirm = useCallback((ok: boolean) => {
+        confirmRequest?.resolve(ok);
+        setConfirmRequest(null);
+    }, [confirmRequest]);
 
     // -------------------------------------------------------------------------
     // OFFLINE COPY & SYNCHRONIZATION
@@ -94,6 +147,7 @@ function App() {
     // Open this device's offline copy for the configured database, show it
     // immediately (works with no connection), then keep it synced in the background.
     useEffect(() => {
+        if (!isConfigLoaded) return;
         if (!dbConfig) {
             setRepo(null);
             setView(EMPTY_VIEW);
@@ -134,7 +188,7 @@ function App() {
             unsubscribe();
             r.stop();
         };
-    }, [dbConfig]);
+    }, [dbConfig, isConfigLoaded]);
 
     /** Saves the tab grouping/order (offline copy first, then synced to every device). */
     const persistLayout = (newLayout: number[][]) => {
@@ -230,8 +284,12 @@ function App() {
         } finally {
             probe.close();
         }
-        saveDbConfig(cfg);
-        setErrorMsg('');
+        try {
+            await saveDbConfig(cfg);
+            setErrorMsg('');
+        } catch {
+            setErrorMsg("Connected, but this device can't store the token securely, so it was not saved. You will need to enter it again next time.");
+        }
         setIsSettingsOpen(false);
         setDbConfig(cfg);
     };
@@ -241,9 +299,11 @@ function App() {
         const question = pending > 0
             ? `${pending} change${pending === 1 ? ' has' : 's have'} not been uploaded from this device yet and will be lost.\n\nDisconnect anyway?`
             : 'Disconnect from the database on this device?\n\nYour data stays safe in the cloud; only the offline copy on this device is removed.';
-        if (!window.confirm(question)) return;
+        if (!await askConfirm({ title: 'Disconnect database', message: question, confirmLabel: 'Disconnect' })) return;
         const current = repo;
-        clearDbConfig();
+        await clearDbConfig().catch((err) => console.error('Failed to remove the stored connection', err));
+        await clearAiConfig().catch((err) => console.error('Failed to remove the API key', err));
+        setAiConfig(null);
         setIsSettingsOpen(false);
         setDbConfig(null);
         try {
@@ -293,9 +353,10 @@ function App() {
         try {
             setAdjustingId(accountId);
             setErrorMsg('');
-            await requireRepo().adjustAccount(accountId, finalAmount, note);
+            await requireRepo().adjustAccount(accountId, finalAmount, note, { day: adjustDays[accountId] });
             setAdjustAmounts(prev => ({ ...prev, [accountId]: '' }));
             setAdjustNotes(prev => ({ ...prev, [accountId]: '' }));
+            setAdjustDays(({ [accountId]: _, ...rest }) => rest);
         } catch (err: any) {
             setErrorMsg(err?.message || 'Failed to update balance.');
         } finally {
@@ -304,7 +365,7 @@ function App() {
     };
 
     const handleDeleteAccount = async (accountId: number, name: string) => {
-        if (!window.confirm(`Are you sure you want to delete the "${name}" tab?`)) return;
+        if (!await askConfirm({ title: 'Delete tab', message: `Are you sure you want to delete the "${name}" tab?`, confirmLabel: 'Delete' })) return;
         try {
             await requireRepo().deleteAccount(accountId);
         } catch (err: any) {
@@ -317,11 +378,79 @@ function App() {
         await requireRepo().updateAccount(accountId, name, icon);
     };
 
-    const handleDeleteTransaction = async (txId: number) => {
+    /** A message at the bottom of the screen, visible over the ledger. With ids, it offers Undo. */
+    const showToast = (message: string, ids: number[] | null = null) =>
+        setUndo(prev => ({ key: (prev?.key ?? 0) + 1, message, ids }));
+
+    const handleDeleteTransaction = async (tx: Transaction) => {
         try {
-            await requireRepo().deleteTransaction(txId);
+            const ids = await requireRepo().deleteTransaction(tx.id);
+            showToast(`Deleted "${tx.title}"`, ids);
         } catch (err: any) {
-            setErrorMsg(err?.message || 'Failed to remove trace record.');
+            showToast(err?.message || 'Could not delete the entry.');
+        }
+    };
+
+    const handleUndo = async () => {
+        const ids = undo?.ids;
+        setUndo(null);
+        if (!ids) return;
+        try {
+            await requireRepo().undoDelete(ids);
+        } catch (err: any) {
+            showToast(`Could not undo: ${err?.message || 'unknown error'}`);
+        }
+    };
+
+    const handleExport = async () => {
+        try {
+            const done = await saveTextFile(`money-tabs-${toDateInput(Date.now())}.csv`, toCsv(transactions, view.categories));
+            if (done) showToast(done);
+        } catch (err) {
+            console.error('Export failed', err);
+            showToast('Could not save the export.');
+        }
+    };
+
+    /** The entry's transfer as the transfer dialog needs it, or null when its other side is in a deleted tab. */
+    const transferOf = (tx: Transaction) => {
+        const sides = transactions.filter(t => t.transferId === tx.transferId);
+        const from = sides.find(t => t.amount < 0);
+        const to = sides.find(t => t.amount >= 0);
+        if (from?.account_id == null || to?.account_id == null) return null;
+        return { fromId: from.account_id, toId: to.account_id, amount: to.amount, note: tx.title, date: tx.date };
+    };
+
+    // These throw on failure so the dialog can show the message.
+    const handleSaveEntry = async ({ categoryId, ...patch }: EntryPatch) => {
+        await requireRepo().updateTransaction(editingEntry!.id, patch);
+        // After the edit, so the category is remembered for the new note
+        if (categoryId) await requireRepo().setEntryCategory(editingEntry!.id, categoryId);
+    };
+    const handleSaveTransfer = (values: TransferValues) => (editingEntry
+        ? requireRepo().updateTransfer(editingEntry.transferId!, values)
+        : requireRepo().addTransfer(values));
+
+    const closeEntryDialog = useCallback(() => {
+        setEditingEntry(null);
+        setIsTransferOpen(false);
+    }, []);
+
+    const handlePersonMove = async (person: Account, { action, amount, note, day, tabId }: PersonMove) => {
+        const r = requireRepo();
+        if (action === 'paid') await r.adjustAccount(person.id, -amount, note, { day });
+        else if (action === 'gave') await r.addTransfer({ fromId: tabId!, toId: person.id, amount, note, day });
+        else await r.addTransfer({ fromId: person.id, toId: tabId!, amount, note, day });
+    };
+
+    const handleDeletePerson = async (person: Account) => {
+        const text = owesText(person.balance);
+        const debt = person.balance === 0 ? '' : `${person.name} is not settled: ${text[0].toLowerCase()}${text.slice(1)}.\n\n`;
+        if (!await askConfirm({ title: 'Delete person', message: `${debt}Delete "${person.name}" and their entries? Your tabs keep their balances.`, confirmLabel: 'Delete' })) return;
+        try {
+            await requireRepo().deleteAccount(person.id);
+        } catch (err: any) {
+            setErrorMsg(err?.message || 'Could not delete the person.');
         }
     };
 
@@ -418,6 +547,9 @@ function App() {
                     syncStatus={syncStatus}
                     onSyncNow={syncNow}
                     onOpenLedger={() => setIsLedgerOpen(true)}
+                    onTransfer={accounts.length + people.length >= 2 ? () => setIsTransferOpen(true) : undefined}
+                    onOpenSummary={() => setIsSummaryOpen(true)}
+                    onOpenCategories={() => setIsCategoriesOpen(true)}
                     onOpenSettings={() => setIsSettingsOpen(true)}
                 />
 
@@ -429,6 +561,15 @@ function App() {
                             className="bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/10 text-rose-300 font-bold text-xs px-3 py-1.5 rounded-lg active:scale-[0.98] transition-all cursor-pointer w-max shrink-0"
                         >
                             Dismiss
+                        </button>
+                    </div>
+                )}
+
+                {autoCategorize.message && !isCategoriesOpen && (
+                    <div role="alert" className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-amber-500/10 p-4 border border-amber-500/20 rounded-2xl text-amber-300 text-sm">
+                        <span>{autoCategorize.message}</span>
+                        <button onClick={() => setIsCategoriesOpen(true)} className="bg-amber-500/15 hover:bg-amber-500/25 px-3 py-2 rounded-lg w-max font-bold text-xs transition-all cursor-pointer shrink-0">
+                            Open Categories
                         </button>
                     </div>
                 )}
@@ -513,10 +654,12 @@ function App() {
                                                             isAdjusting={adjustingId === account.id}
                                                             amountVal={adjustAmounts[account.id] || ''}
                                                             noteVal={adjustNotes[account.id] || ''}
+                                                            dayVal={adjustDays[account.id] ?? toDateInput(Date.now())}
                                                             isDragged={draggedItem?.gIdx === groupIndex && draggedItem?.tIdx === tabIndex}
                                                             isDragOver={dragOverGroupIndex === groupIndex && dragOverTabIndex === tabIndex}
                                                             setAdjustAmounts={(val) => setAdjustAmounts({ ...adjustAmounts, [account.id]: val })}
                                                             setAdjustNotes={(val) => setAdjustNotes({ ...adjustNotes, [account.id]: val })}
+                                                            setAdjustDay={(val) => setAdjustDays({ ...adjustDays, [account.id]: val })}
                                                             handleAdjustBalance={handleAdjustBalance}
                                                             handleDeleteAccount={handleDeleteAccount}
                                                             handleDragStart={handleDragStart}
@@ -543,16 +686,48 @@ function App() {
                             newAccIcon={newAccIcon} setNewAccIcon={setNewAccIcon}
                             isCreatingAcc={isCreatingAcc} handleCreateAccount={handleCreateAccount}
                         />
+
+                        <PeopleSection
+                            people={people}
+                            accounts={accounts}
+                            onAdd={(name, balance) => requireRepo().addAccount(name, balance, 'card', 'person')}
+                            onMove={handlePersonMove}
+                            onRename={(person) => {
+                                setEditingAccount(person);
+                                setIsEditingModalOpen(true);
+                            }}
+                            onDelete={handleDeletePerson}
+                        />
                     </>
                 )}
             </div>
 
             <LedgerSidebar
+                key={ledgerKey}
                 isLedgerOpen={isLedgerOpen}
                 setIsLedgerOpen={setIsLedgerOpen}
                 transactions={transactions}
+                categories={view.categories}
+                filter={ledgerFilter}
+                setFilter={setLedgerFilter}
                 handleDeleteTransaction={handleDeleteTransaction}
+                onEdit={setEditingEntry}
+                onExport={handleExport}
             />
+
+            {editingEntry && editingEntry.kind !== 'transfer' && (
+                <EntryModal key={editingEntry.id} entry={editingEntry} accounts={accounts} people={people} categories={view.categories} onSave={handleSaveEntry} onClose={closeEntryDialog} />
+            )}
+            {(isTransferOpen || editingEntry?.kind === 'transfer') && (
+                <TransferModal
+                    editing={editingEntry && transferOf(editingEntry)}
+                    locked={!!editingEntry && !transferOf(editingEntry)}
+                    accounts={accounts}
+                    people={people}
+                    onSave={handleSaveTransfer}
+                    onClose={closeEntryDialog}
+                />
+            )}
 
             <EditAccountModal
                 isOpen={isEditingModalOpen}
@@ -564,13 +739,65 @@ function App() {
                 onSave={handleEditAccount}
             />
 
+            {isSummaryOpen && (
+                <SummaryPanel
+                    transactions={transactions}
+                    categories={view.categories}
+                    onOpenCategory={(id, month) => {
+                        setLedgerFilter({ category: id ?? 'NONE', month, onlySpending: true });
+                        setLedgerKey(n => n + 1);
+                        setIsSummaryOpen(false);
+                        setIsLedgerOpen(true);
+                    }}
+                    onClose={closeSummary}
+                />
+            )}
+            {isCategoriesOpen && (
+                <CategorySettings
+                    ai={pickBackend() && {
+                        hasKey: aiConfig != null,
+                        onSaveKey: async (apiKey) => {
+                            // A replaced key keeps its start time, so entries added while the old one failed still count as new
+                            const next = { apiKey, enabledAt: aiConfig?.enabledAt ?? Date.now() };
+                            await saveAiConfig(next);
+                            setAiConfig(next);
+                        },
+                        onRemoveKey: async () => {
+                            await clearAiConfig();
+                            setAiConfig(null);
+                        },
+                        oldCount: oldNoteCount,
+                        onSortOld: autoCategorize.sortOld,
+                        progress: autoCategorize.progress,
+                        message: autoCategorize.message,
+                    }}
+                    categories={view.categories}
+                    onChange={(change) => requireRepo().changeCategories(change)}
+                    askConfirm={askConfirm}
+                    onClose={closeCategories}
+                />
+            )}
+
             {/* First-launch connect screen, or the settings dialog when already connected */}
-            {(!dbConfig || isSettingsOpen) && (
+            {((isConfigLoaded && !dbConfig) || isSettingsOpen) && (
                 <ConnectDatabase
                     current={dbConfig}
                     onConnect={handleConnect}
                     onDisconnect={dbConfig ? handleDisconnect : undefined}
                     onClose={dbConfig ? () => setIsSettingsOpen(false) : undefined}
+                />
+            )}
+
+            {undo && (
+                <UndoToast key={undo.key} message={undo.message} onUndo={undo.ids ? handleUndo : undefined} onExpire={() => setUndo(null)} />
+            )}
+
+            {confirmRequest && (
+                <ConfirmDialog
+                    title={confirmRequest.title}
+                    message={confirmRequest.message}
+                    confirmLabel={confirmRequest.confirmLabel}
+                    onAnswer={answerConfirm}
                 />
             )}
         </div>
