@@ -20,10 +20,13 @@ import type { Account, Transaction } from '../types';
 import {
     CREATE_V3, MIGRATE_V1_TO_V2, MIGRATE_V2_TO_V3, NOW_MS, RECOMPUTE_BALANCES_SQL, SCHEMA_VERSION, classifySchema, type SchemaState,
 } from './schema.ts';
+import { entryDate, formatNow } from './dates.ts';
 import {
     EMPTY_META, type AccountKind,
     type AccountRow, type EntryKind, type Flag, type LocalStore, type SettingRow, type SyncMeta, type TransactionRow,
 } from './localStore.ts';
+
+export { formatNow };
 
 export type SyncState = 'idle' | 'syncing' | 'offline' | 'error';
 
@@ -53,19 +56,6 @@ const PUSH_CHUNK = 150;
 // -----------------------------------------------------------------------------
 // HELPERS
 // -----------------------------------------------------------------------------
-
-/** Mirrors the old backend's Python strftime('%d %b %Y, %I:%M %p'). */
-export function formatNow(date = new Date()): string {
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const dd = String(date.getDate()).padStart(2, '0');
-    let h = date.getHours();
-    const ampm = h >= 12 ? 'PM' : 'AM';
-    h = h % 12;
-    if (h === 0) h = 12;
-    const hh = String(h).padStart(2, '0');
-    const mm = String(date.getMinutes()).padStart(2, '0');
-    return `${dd} ${months[date.getMonth()]} ${date.getFullYear()}, ${hh}:${mm} ${ampm}`;
-}
 
 function errorText(err: unknown): string {
     const parts: string[] = [];
@@ -196,22 +186,44 @@ export class SyncedRepo {
             if (owner) balances.set(owner.id, (balances.get(owner.id) ?? 0) + t.amount);
             live.push(t);
         }
-        live.sort((a, b) => (b.created_at - a.created_at) || (b.id - a.id));
+        const dates = new Map(live.map((t) => [t.id, entryDate(t)]));
+        live.sort((a, b) => ((dates.get(b.id) ?? -Infinity) - (dates.get(a.id) ?? -Infinity) || 0)
+            || (b.created_at - a.created_at) || (b.id - a.id));
+
+        const sides = new Map<number, TransactionRow[]>();
+        for (const t of this.transactions.values()) {
+            if (t.deleted || t.transfer_id == null) continue;
+            const pair = sides.get(t.transfer_id);
+            if (pair) pair.push(t); else sides.set(t.transfer_id, [t]);
+        }
+        const counterpart = (t: TransactionRow): string | null => {
+            if (t.transfer_id == null) return null;
+            const other = sides.get(t.transfer_id)?.find((s) => s.id !== t.id);
+            const account = other?.account_id == null ? undefined : accountById.get(other.account_id);
+            return account && !account.deleted ? account.name : 'Deleted tab';
+        };
+
         const transactions: Transaction[] = live.map((t) => {
             const owner = t.account_id == null ? undefined : accountById.get(t.account_id);
             return {
                 id: t.id,
+                kind: t.kind,
                 title: t.title,
                 amount: t.amount,
+                account_id: t.account_id,
                 // the tab's current name, so renames show up on old entries too
                 category: owner ? owner.name : (t.category ?? 'General'),
                 date_added: t.date_added,
+                date: dates.get(t.id) ?? null,
+                tag: t.tag,
+                transferId: t.transfer_id,
+                counterpart: counterpart(t),
             };
         });
 
         const accounts: Account[] = liveAccounts
             .sort((a, b) => a.id - b.id)
-            .map((a) => ({ id: a.id, name: a.name, icon: a.icon, balance: round2(balances.get(a.id) ?? 0) }));
+            .map((a) => ({ id: a.id, kind: a.kind, name: a.name, icon: a.icon, balance: round2(balances.get(a.id) ?? 0) }));
 
         let layout: number[][] | null = null;
         const layoutRow = this.settings.get(LAYOUT_KEY);

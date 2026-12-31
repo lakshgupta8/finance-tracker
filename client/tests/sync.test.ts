@@ -192,7 +192,7 @@ test('upgrades an existing v1 database without changing any balance', () => with
     assert.deepEqual(balances(a), { MyOnline: 120, MyCash: 40, Drifted: 75 });
     assert.deepEqual(a.repo.getView().layout, [[1, 2], [3]]);
     const titles = a.repo.getView().transactions.map((t) => t.title);
-    assert.deepEqual(titles.slice(0, 2), ['misc', 'Initial setup balance']); // newest (highest id) first
+    assert.deepEqual(titles.slice(0, 3), ['tea', 'salary', 'misc']); // newest first, undated ones after (highest id first)
     assert.ok(titles.includes('Balance carried over'));
     assert.equal(titles.length, 7);
 
@@ -204,6 +204,21 @@ test('upgrades an existing v1 database without changing any balance', () => with
     await a.repo.sync();
     const row = server.db.prepare('SELECT balance FROM account WHERE id = 1').get() as { balance: number };
     assert.equal(row.balance, 100);
+}));
+
+test('entries sort by date with undated last', () => withServer(async (url, server) => {
+    const a = await boot(device(url));
+    await a.repo.addAccount('Cash', 0, 'wallet');
+    await a.repo.sync();
+    const id = a.repo.getView().accounts[0].id;
+    const add = server.db.prepare(`INSERT INTO "transaction" (account_id, title, amount, category, date_added, created_at) VALUES (?, ?, 1, 'Cash', ?, ?)`);
+    add.run(id, 'undated', 'not timed', 900);
+    add.run(id, 'backdated', '01 Jan 2025, 10:00 AM', new Date(2025, 0, 1, 10).getTime());
+    add.run(id, 'migrated', '01 Mar 2025, 10:00 AM', 12);
+    await a.repo.sync();
+    const txs = a.repo.getView().transactions;
+    assert.deepEqual(txs.map((t) => t.title), ['migrated', 'backdated', 'undated']);
+    assert.deepEqual(txs.map((t) => t.date), [new Date(2025, 2, 1, 10).getTime(), new Date(2025, 0, 1, 10).getTime(), null]);
 }));
 
 test('writes from the old app version (before offline support) still reach synced devices', () => withServer(async (url, server) => {
