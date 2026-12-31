@@ -39,6 +39,7 @@ process.on('exit', () => { try { fs.rmSync(PROFILE, { recursive: true, force: tr
 
 /** Waits until an expression in the page is true. */
 async function check(label, expr) {
+    if (await js(`document.title === 'NATIVE DIALOG'`)) throw new Error('The app opened a native dialog, which breaks typing on Windows');
     for (let i = 0; i < 40; i++) {
         if (await js(`(() => { try { return !!(${expr}); } catch { return false; } })()`)) { console.log(`  ok  ${label}`); return; }
         await wait(75);
@@ -118,9 +119,16 @@ const closeLedger = async () => { await click(label('Close ledger')); await wait
 
 async function openApp() {
     win = new BrowserWindow({ width: 1240, height: 860, webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false, preload: path.join(__dirname, '..', 'preload.cjs') } });
-    await win.loadFile(INDEX);
-    win.focus();
-    win.webContents.focus();
+    await win.loadFile(INDEX); // the debugger needs a page to attach to
+    // The page behaves as focused even while the person at this PC uses another window:
+    // without focus, a browser does not report leaving a field, which is what saves a rename.
+    win.webContents.debugger.attach();
+    await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+    // That would hide what a native dialog does to focus on Windows, so opening one is an error in itself.
+    await win.webContents.debugger.sendCommand('Page.enable');
+    await win.webContents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', {
+        source: `for (const f of ['alert', 'confirm', 'prompt']) window[f] = () => { document.title = 'NATIVE DIALOG'; throw new Error('native ' + f + '()'); };`,
+    });
 }
 
 async function addTab(name, amount) {
