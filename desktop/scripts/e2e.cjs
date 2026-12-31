@@ -287,9 +287,86 @@ async function secrets() {
     await check('the app starts with a damaged key file', total('₹555.00'));
 }
 
+const KEY = 'sk-ant-FAKE-e2e-typed-in-the-app';
+const claude = { status: 200, requests: [] };
+
+/** Stands in for api.anthropic.com. Knows zomato and snacks, and is unsure about the rest. */
+async function fakeClaude(request) {
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'content-type': 'application/json' };
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
+    const text = await request.text();
+    claude.requests.push({ text, key: request.headers.get('authorization') });
+    if (claude.status !== 200) return new Response(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }), { status: claude.status, headers });
+    const { notes } = JSON.parse(JSON.parse(text).messages[0].content);
+    const results = notes.map((n) => ({ i: n.i, category: /zomato|snacks/.test(n.note) ? 'food' : 'unsure' }));
+    return new Response(JSON.stringify({
+        id: 'm', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', stop_reason: 'end_turn', stop_sequence: null,
+        content: [{ type: 'text', text: JSON.stringify({ results }) }], usage: { input_tokens: 1, output_tokens: 1 },
+    }), { status: 200, headers });
+}
+
+async function categorizing() {
+    console.log('Claude (faked)');
+    const shows = (note, category) => `document.querySelector('[aria-label="Edit ${note}"]').innerText.includes(${S(category)})`;
+    await click(label('Categories'));
+    await type(label('Anthropic API key'), 'eyJ-a-database-token');
+    await click(inDialog('Save key'));
+    await check('something that is not a key is refused', `document.querySelector('[role=dialog] [role=alert]').innerText.includes('sk-ant-')`);
+    await type(label('Anthropic API key'), KEY);
+    await click(inDialog('Save key'));
+    await check('the key is saved and not shown', `document.querySelector('[role=dialog]').innerText.includes('Key saved') && !document.body.innerHTML.includes(${S(KEY)})`);
+    await shot('ai-settings');
+    await click(label('Close Categories'));
+    await wait(1700);
+    if (claude.requests.length) throw new Error('Old entries were sent without asking');
+
+    await spend('Cash', '321', 'zomato');
+    await openLedger();
+    await check('zomato is categorized by itself', shows('zomato', 'Eating out'));
+    await check('snacks, an old entry, is left alone', shows('snacks', 'Uncategorized'));
+    await closeLedger();
+    if (claude.requests.length !== 1) throw new Error(`Expected 1 request, saw ${claude.requests.length}`);
+    const sent = claude.requests[0];
+    if (sent.key !== `Bearer ${KEY}`) throw new Error('The request did not carry the key');
+    if (/321|Cash|Ravi|snacks/.test(sent.text)) throw new Error(`The request says too much: ${sent.text}`);
+    console.log('  ok  the request has no amount, tab or person');
+
+    await click(label('Categories'));
+    await click(inDialog('Categorize old entries'));
+    await check('it says how much will be sent', `document.querySelector('[role=alertdialog]').innerText.includes('Send 1 note to Claude?')`);
+    await click(`document.querySelector('[role=alertdialog] button:last-child')`);
+    await check('the button goes away when nothing is left', `![...document.querySelectorAll('[role=dialog] button')].some((b) => b.textContent.includes('Categorize old'))`);
+    await click(label('Close Categories'));
+    await openLedger();
+    await check('snacks is categorized', shows('snacks', 'Eating out'));
+    await closeLedger();
+
+    claude.status = 401;
+    const before = claude.requests.length;
+    await spend('Cash', '1', 'mystery');
+    await check('a rejected key is reported', `document.body.innerText.includes('Anthropic rejected the API key')`);
+    await spend('Cash', '1', 'another');
+    await wait(1900);
+    if (claude.requests.length !== before + 1) throw new Error('It kept asking with a rejected key');
+    console.log('  ok  adding still works and nothing more is sent');
+
+    session.defaultSession.flushStorageData();
+    const hits = filesContaining(KEY);
+    if (hits.length) throw new Error(`The key is readable in ${hits.join(', ')}`);
+    await click(label('Database settings'));
+    await click(button('Disconnect'));
+    await click(`document.querySelector('[role=alertdialog] button:last-child')`);
+    await check('disconnecting shows the connect screen', `document.body.innerText.includes('Connect Your Database')`);
+    await wait(200);
+    if (await js(`Promise.all(['ai', 'db'].map((n) => moneyTabsSecrets.get(n))).then((a) => a.some(Boolean))`)) throw new Error('Disconnect left a secret behind');
+    console.log('  ok  disconnecting removes both secrets');
+}
+
 app.whenReady().then(async () => {
     try {
-        session.defaultSession.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(file|data|blob|devtools):/.test(d.url) }));
+        session.defaultSession.webRequest.onBeforeRequest((d, cb) => cb({ cancel: !/^(file|data|blob|devtools):|^https:\/\/api\.anthropic\.com\/v1\/messages/.test(d.url) }));
+        // Everything https is answered here, so that one address cannot reach the network either.
+        session.defaultSession.protocol.handle('https', fakeClaude);
         registerSecrets(ipcMain, safeStorage, PROFILE);
         await openApp();
         await js(`localStorage.setItem('money_tabs_db_config', ${S(S({ url: DB_URL, authToken: 'x' }))})`);
@@ -305,7 +382,10 @@ app.whenReady().then(async () => {
             await shot('narrow-top');
             await js(`document.querySelector('[data-testid=person-Ravi]').scrollIntoView({ block: 'center' })`);
             await shot('narrow-people');
+            win.setSize(1240, 860);
+            await js('window.scrollTo(0, 0)');
         }
+        await categorizing();
         finish();
     } catch (err) {
         finish(err);

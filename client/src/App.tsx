@@ -26,6 +26,9 @@ import { PeopleSection, owesText, type PersonMove } from './components/PeopleSec
 import type { Account, Transaction } from './types';
 import { toDateInput } from './lib/dates';
 import { SyncedRepo, ensureRemoteSchema, friendlyError, type RepoView, type SyncStatus } from './lib/sync';
+import { useAutoCategorize } from './hooks/useAutoCategorize';
+import { notesToSort } from './lib/categorize';
+import { clearAiConfig, loadAiConfig, pickBackend, saveAiConfig, type AiConfig } from './lib/secretStore';
 import { IndexedDbStore, localStoreNameFor } from './lib/localStore';
 import { loadDbConfig, saveDbConfig, clearDbConfig, type DbConfig } from './lib/config';
 
@@ -60,7 +63,11 @@ function App() {
     const [isConfigLoaded, setIsConfigLoaded] = useState(false);
     useEffect(() => {
         loadDbConfig().then(setDbConfig).finally(() => setIsConfigLoaded(true));
+        loadAiConfig().then(setAiConfig);
     }, []);
+
+    // The user's Anthropic key, if they turned on automatic categories on this device
+    const [aiConfig, setAiConfig] = useState<AiConfig | null>(null);
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
     // Offline-first repository for the connected database, and what it currently shows
@@ -69,6 +76,12 @@ function App() {
     const [syncStatus, setSyncStatus] = useState<SyncStatus>(IDLE_STATUS);
     const [isLoading, setIsLoading] = useState(true);
     const [errorMsg, setErrorMsg] = useState('');
+
+    const autoCategorize = useAutoCategorize(repo, view, aiConfig);
+    const oldNoteCount = useMemo(
+        () => (aiConfig ? notesToSort(view.transactions, view.rules, view.categories).length : 0),
+        [aiConfig, view],
+    );
 
     const accounts = view.accounts;
     const people = view.people;
@@ -285,6 +298,8 @@ function App() {
         if (!await askConfirm({ title: 'Disconnect database', message: question, confirmLabel: 'Disconnect' })) return;
         const current = repo;
         await clearDbConfig().catch((err) => console.error('Failed to remove the stored connection', err));
+        await clearAiConfig().catch((err) => console.error('Failed to remove the API key', err));
+        setAiConfig(null);
         setIsSettingsOpen(false);
         setDbConfig(null);
         try {
@@ -536,6 +551,15 @@ function App() {
                     </div>
                 )}
 
+                {autoCategorize.message && !isCategoriesOpen && (
+                    <div role="alert" className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-amber-500/10 p-4 border border-amber-500/20 rounded-2xl text-amber-300 text-sm">
+                        <span>{autoCategorize.message}</span>
+                        <button onClick={() => setIsCategoriesOpen(true)} className="bg-amber-500/15 hover:bg-amber-500/25 px-3 py-2 rounded-lg w-max font-bold text-xs transition-all cursor-pointer shrink-0">
+                            Open Categories
+                        </button>
+                    </div>
+                )}
+
                 <HeroBanner accounts={accounts} totalBalance={totalBalance} />
 
                 {dbConfig && view.neverSynced && accounts.length === 0 && (syncStatus.state === 'offline' || syncStatus.state === 'error') && (
@@ -713,6 +737,23 @@ function App() {
             )}
             {isCategoriesOpen && (
                 <CategorySettings
+                    ai={pickBackend() && {
+                        hasKey: aiConfig != null,
+                        onSaveKey: async (apiKey) => {
+                            // A replaced key keeps its start time, so entries added while the old one failed still count as new
+                            const next = { apiKey, enabledAt: aiConfig?.enabledAt ?? Date.now() };
+                            await saveAiConfig(next);
+                            setAiConfig(next);
+                        },
+                        onRemoveKey: async () => {
+                            await clearAiConfig();
+                            setAiConfig(null);
+                        },
+                        oldCount: oldNoteCount,
+                        onSortOld: autoCategorize.sortOld,
+                        progress: autoCategorize.progress,
+                        message: autoCategorize.message,
+                    }}
                     categories={view.categories}
                     onSave={(list) => requireRepo().saveCategories(list)}
                     askConfirm={askConfirm}

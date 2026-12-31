@@ -1,11 +1,25 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { Trash2 } from 'lucide-react';
+import { KeyRound, Sparkles, Trash2 } from 'lucide-react';
 import type { Category } from '../lib/categories';
 import type { ConfirmOptions } from './ConfirmDialog';
-import { FormError, Modal, inputCls } from './Modal';
+import { FormError, Modal, inputCls, primaryButtonCls, secondaryButtonCls } from './Modal';
+
+export interface AiSettingsProps {
+    hasKey: boolean;
+    /** Throws when the device cannot store it securely. */
+    onSaveKey: (apiKey: string) => Promise<void>;
+    onRemoveKey: () => Promise<void>;
+    /** How many notes the "old entries" button would send. */
+    oldCount: number;
+    onSortOld: () => Promise<void>;
+    progress: { done: number; total: number } | null;
+    message: string | null;
+}
 
 interface CategorySettingsProps {
+    /** Null where secrets cannot be stored, e.g. a plain browser. */
+    ai: AiSettingsProps | null;
     categories: Category[];
     onSave: (list: Category[]) => Promise<void>;
     askConfirm: (options: ConfirmOptions) => Promise<boolean>;
@@ -40,7 +54,91 @@ function CategoryRow({ category, onRename, onDelete }: { category: Category; onR
     );
 }
 
-export function CategorySettings({ categories, onSave, askConfirm, onClose }: CategorySettingsProps) {
+function AiSettings({ hasKey, onSaveKey, onRemoveKey, oldCount, onSortOld, progress, message, askConfirm }: AiSettingsProps & Pick<CategorySettingsProps, 'askConfirm'>) {
+    const [key, setKey] = useState('');
+    const [isReplacing, setIsReplacing] = useState(false);
+    const [errorMsg, setErrorMsg] = useState('');
+
+    const handleSave = async (e: FormEvent) => {
+        e.preventDefault();
+        const clean = key.trim();
+        if (!/^sk-ant-\S+$/.test(clean)) return setErrorMsg('An Anthropic API key starts with sk-ant-');
+        try {
+            await onSaveKey(clean);
+            setKey('');
+            setErrorMsg('');
+            setIsReplacing(false);
+        } catch (err: any) {
+            setErrorMsg(err?.name === 'SecretStoreUnavailable'
+                ? "This device can't store the key securely, so it was not saved."
+                : 'The key could not be saved.');
+        }
+    };
+
+    const handleRemove = async () => {
+        try {
+            await onRemoveKey();
+            setErrorMsg('');
+        } catch {
+            setErrorMsg('The key could not be removed.');
+        }
+    };
+
+    const handleSortOld = async () => {
+        if (await askConfirm({
+            title: 'Categorize old entries',
+            message: `Send ${oldCount} note${oldCount === 1 ? '' : 's'} to Claude?\n\nEach different note is sent once, with whether it was money in or out.`,
+            confirmLabel: 'Send',
+        })) await onSortOld();
+    };
+
+    return (
+        <section className="space-y-3 bg-neutral-900/40 p-4 border border-neutral-800/80 rounded-2xl">
+            <h4 className="flex items-center gap-2 font-bold text-neutral-200 text-sm">
+                <Sparkles className="w-4 h-4 text-indigo-400" />
+                Categorize automatically with Claude
+            </h4>
+            <p className="text-neutral-500 text-xs leading-relaxed">
+                Your notes, and whether each was money in or out, are sent to Anthropic to pick a category. Amounts, balances and tab names are not sent. The key is stored encrypted on this device only.
+            </p>
+            <FormError message={errorMsg || message || ''} />
+            {hasKey && !isReplacing ? (
+                <>
+                    <div className="flex items-center gap-2">
+                        <span className="flex flex-1 items-center gap-2 font-bold text-emerald-400 text-sm"><KeyRound className="w-4 h-4" /> Key saved</span>
+                        <button type="button" onClick={() => setIsReplacing(true)} className="hover:bg-neutral-800 px-3 py-2 rounded-lg font-bold text-neutral-300 text-xs cursor-pointer">Replace</button>
+                        <button type="button" onClick={handleRemove} className="hover:bg-rose-500/10 px-3 py-2 rounded-lg font-bold text-rose-400 text-xs cursor-pointer">Remove</button>
+                    </div>
+                    {progress ? (
+                        <p role="status" className="text-neutral-400 text-xs">Categorizing: {progress.done} of {progress.total} notes</p>
+                    ) : oldCount > 0 && (
+                        <button type="button" onClick={handleSortOld} className={`${secondaryButtonCls} w-full`}>Categorize old entries</button>
+                    )}
+                </>
+            ) : (
+                <form onSubmit={handleSave} className="space-y-3">
+                    <input
+                        type="password"
+                        autoComplete="off"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        placeholder="sk-ant-..."
+                        aria-label="Anthropic API key"
+                        value={key}
+                        onChange={(e) => setKey(e.target.value)}
+                        className={`${inputCls} font-mono`}
+                    />
+                    <div className="flex gap-3">
+                        {isReplacing && <button type="button" onClick={() => { setIsReplacing(false); setKey(''); setErrorMsg(''); }} className={secondaryButtonCls}>Cancel</button>}
+                        <button type="submit" className={primaryButtonCls}>Save key</button>
+                    </div>
+                </form>
+            )}
+        </section>
+    );
+}
+
+export function CategorySettings({ ai, categories, onSave, askConfirm, onClose }: CategorySettingsProps) {
     const [newName, setNewName] = useState('');
     const [errorMsg, setErrorMsg] = useState('');
 
@@ -72,6 +170,7 @@ export function CategorySettings({ categories, onSave, askConfirm, onClose }: Ca
     return (
         <Modal title="Categories" onClose={onClose}>
             <div className="space-y-3">
+                {ai && <AiSettings {...ai} askConfirm={askConfirm} />}
                 <FormError message={errorMsg} />
                 <form onSubmit={handleAdd} className="flex gap-2">
                     <input type="text" placeholder="New category" aria-label="New category name" value={newName} onChange={(e) => setNewName(e.target.value)} className={`${inputCls} py-2.5!`} />
