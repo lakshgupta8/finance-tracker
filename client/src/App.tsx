@@ -7,7 +7,7 @@
  * syncs with the shared hosted database in the background.
  * ============================================================================= */
 
-import React, { useEffect, useState, useRef, useMemo } from 'react';
+import React, { useCallback, useEffect, useState, useRef, useMemo } from 'react';
 import { createClient } from '@libsql/client/web';
 import { Header } from './components/Header';
 import { HeroBanner } from './components/HeroBanner';
@@ -16,6 +16,7 @@ import { LedgerSidebar } from './components/LedgerSidebar';
 import { AccountCard } from './components/AccountCard';
 import { EditAccountModal } from './components/EditAccountModal';
 import { ConnectDatabase } from './components/ConnectDatabase';
+import { ConfirmDialog, type ConfirmOptions } from './components/ConfirmDialog';
 import type { Account } from './types';
 import { SyncedRepo, ensureRemoteSchema, friendlyError, type RepoView, type SyncStatus } from './lib/sync';
 import { IndexedDbStore, localStoreNameFor } from './lib/localStore';
@@ -86,6 +87,15 @@ function App() {
     // Edit account states
     const [editingAccount, setEditingAccount] = useState<Account | null>(null);
     const [isEditingModalOpen, setIsEditingModalOpen] = useState(false);
+
+    // Pending yes/no question (in-app, because native dialogs break typing in Electron)
+    const [confirmRequest, setConfirmRequest] = useState<(ConfirmOptions & { resolve: (ok: boolean) => void }) | null>(null);
+    const askConfirm = (options: ConfirmOptions) =>
+        new Promise<boolean>(resolve => setConfirmRequest({ ...options, resolve }));
+    const answerConfirm = useCallback((ok: boolean) => {
+        confirmRequest?.resolve(ok);
+        setConfirmRequest(null);
+    }, [confirmRequest]);
 
     // -------------------------------------------------------------------------
     // OFFLINE COPY & SYNCHRONIZATION
@@ -241,7 +251,7 @@ function App() {
         const question = pending > 0
             ? `${pending} change${pending === 1 ? ' has' : 's have'} not been uploaded from this device yet and will be lost.\n\nDisconnect anyway?`
             : 'Disconnect from the database on this device?\n\nYour data stays safe in the cloud; only the offline copy on this device is removed.';
-        if (!window.confirm(question)) return;
+        if (!await askConfirm({ title: 'Disconnect database', message: question, confirmLabel: 'Disconnect' })) return;
         const current = repo;
         clearDbConfig();
         setIsSettingsOpen(false);
@@ -304,7 +314,7 @@ function App() {
     };
 
     const handleDeleteAccount = async (accountId: number, name: string) => {
-        if (!window.confirm(`Are you sure you want to delete the "${name}" tab?`)) return;
+        if (!await askConfirm({ title: 'Delete tab', message: `Are you sure you want to delete the "${name}" tab?`, confirmLabel: 'Delete' })) return;
         try {
             await requireRepo().deleteAccount(accountId);
         } catch (err: any) {
@@ -552,6 +562,7 @@ function App() {
                 setIsLedgerOpen={setIsLedgerOpen}
                 transactions={transactions}
                 handleDeleteTransaction={handleDeleteTransaction}
+                askConfirm={askConfirm}
             />
 
             <EditAccountModal
@@ -571,6 +582,15 @@ function App() {
                     onConnect={handleConnect}
                     onDisconnect={dbConfig ? handleDisconnect : undefined}
                     onClose={dbConfig ? () => setIsSettingsOpen(false) : undefined}
+                />
+            )}
+
+            {confirmRequest && (
+                <ConfirmDialog
+                    title={confirmRequest.title}
+                    message={confirmRequest.message}
+                    confirmLabel={confirmRequest.confirmLabel}
+                    onAnswer={answerConfirm}
                 />
             )}
         </div>

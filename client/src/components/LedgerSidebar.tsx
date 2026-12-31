@@ -1,15 +1,17 @@
 import { useState, useEffect } from 'react';
 import { History, X, Activity, ArrowUpRight, ArrowDownRight, Trash2, Search } from 'lucide-react';
 import type { Transaction } from '../types';
+import type { ConfirmOptions } from './ConfirmDialog';
 
 interface LedgerSidebarProps {
     isLedgerOpen: boolean;
     setIsLedgerOpen: (open: boolean) => void;
     transactions: Transaction[];
     handleDeleteTransaction: (id: number) => void;
+    askConfirm: (options: ConfirmOptions) => Promise<boolean>;
 }
 
-export function LedgerSidebar({ isLedgerOpen, setIsLedgerOpen, transactions, handleDeleteTransaction }: LedgerSidebarProps) {
+export function LedgerSidebar({ isLedgerOpen, setIsLedgerOpen, transactions, handleDeleteTransaction, askConfirm }: LedgerSidebarProps) {
     const [searchTerm, setSearchTerm] = useState('');
     const [selectedCategory, setSelectedCategory] = useState('ALL');
     const [visibleCount, setVisibleCount] = useState(50);
@@ -152,9 +154,13 @@ export function LedgerSidebar({ isLedgerOpen, setIsLedgerOpen, transactions, han
 
                                         <button
                                             type="button"
-                                            onClick={() => {
+                                            onClick={async () => {
                                                 const amt = `${isGain ? '+' : ''}₹${tx.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-                                                if (window.confirm(`Delete "${tx.title}" (${amt}) from ${tx.category || 'General'}?\n\nThe amount will be reversed on that tab.`)) {
+                                                if (await askConfirm({
+                                                    title: 'Delete transaction',
+                                                    message: `Delete "${tx.title}" (${amt}) from ${tx.category || 'General'}?\n\nThe amount will be reversed on that tab.`,
+                                                    confirmLabel: 'Delete',
+                                                })) {
                                                     handleDeleteTransaction(tx.id);
                                                 }
                                             }}
