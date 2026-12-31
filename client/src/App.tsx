@@ -768,7 +768,7 @@ function App() {
                         message: autoCategorize.message,
                     }}
                     categories={view.categories}
-                    onSave={(list) => requireRepo().saveCategories(list)}
+                    onChange={(change) => requireRepo().changeCategories(change)}
                     askConfirm={askConfirm}
                     onClose={closeCategories}
                 />

@@ -13,7 +13,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",
     "@aparajita/capacitor-secure-storage": "8.0.1",
-    "@capacitor/core": "^8.5.1",
+    "@capacitor/core": "8.5.1",
     "@capacitor/filesystem": "^8.1.7",
     "@capacitor/share": "^8.0.4",
     "@libsql/client": "0.18",

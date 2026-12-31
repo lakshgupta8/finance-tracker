@@ -21,7 +21,7 @@ interface CategorySettingsProps {
     /** Null where secrets cannot be stored, e.g. a plain browser. */
     ai: AiSettingsProps | null;
     categories: Category[];
-    onSave: (list: Category[]) => Promise<void>;
+    onChange: (change: (list: Category[]) => Category[]) => Promise<void>;
     askConfirm: (options: ConfirmOptions) => Promise<boolean>;
     onClose: () => void;
 }
@@ -138,13 +138,13 @@ function AiSettings({ hasKey, onSaveKey, onRemoveKey, oldCount, onSortOld, progr
     );
 }
 
-export function CategorySettings({ ai, categories, onSave, askConfirm, onClose }: CategorySettingsProps) {
+export function CategorySettings({ ai, categories, onChange, askConfirm, onClose }: CategorySettingsProps) {
     const [newName, setNewName] = useState('');
     const [errorMsg, setErrorMsg] = useState('');
 
-    const save = async (list: Category[]): Promise<boolean> => {
+    const save = async (change: (list: Category[]) => Category[]): Promise<boolean> => {
         try {
-            await onSave(list);
+            await onChange(change);
             setErrorMsg('');
             return true;
         } catch (err: any) {
@@ -156,7 +156,7 @@ export function CategorySettings({ ai, categories, onSave, askConfirm, onClose }
     const handleAdd = async (e: FormEvent) => {
         e.preventDefault();
         const id = `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-        if (await save([...categories, { id, name: newName }])) setNewName('');
+        if (await save((list) => [...list, { id, name: newName }])) setNewName('');
     };
 
     const handleDelete = async (category: Category) => {
@@ -164,7 +164,7 @@ export function CategorySettings({ ai, categories, onSave, askConfirm, onClose }
             title: 'Delete category',
             message: `Delete "${category.name}"? Its entries become uncategorized. No money changes.`,
             confirmLabel: 'Delete',
-        })) await save(categories.filter((c) => c.id !== category.id));
+        })) await save((list) => list.filter((c) => c.id !== category.id));
     };
 
     return (
@@ -180,7 +180,7 @@ export function CategorySettings({ ai, categories, onSave, askConfirm, onClose }
                     <CategoryRow
                         key={`${c.id}:${c.name}`}
                         category={c}
-                        onRename={(name) => save(categories.map((x) => (x.id === c.id ? { ...x, name } : x)))}
+                        onRename={(name) => save((list) => list.map((x) => (x.id === c.id ? { ...x, name } : x)))}
                         onDelete={() => handleDelete(c)}
                     />
                 ))}

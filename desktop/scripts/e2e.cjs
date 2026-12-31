@@ -18,6 +18,9 @@ fs.mkdirSync(EXPORTS);
 const DB_URL = 'http://127.0.0.1:9';
 
 app.commandLine.appendSwitch('no-sandbox');
+// Another window in front must not pause the page's animations
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 app.setPath('userData', PROFILE);
 const watchdog = setTimeout(() => finish(new Error('Timed out after 60 s')), 60_000);
 
@@ -41,7 +44,7 @@ async function check(label, expr) {
         await wait(75);
     }
     if (SHOTS) await shot('failure');
-    throw new Error(`${label}\n  expected: ${expr}\n  page: ${(await js('document.body.innerText')).slice(0, 1500)}`);
+    throw new Error(`${label}\n  expected: ${expr}\n  fields: ${await js(`[...document.querySelectorAll('[role=dialog] input, [role=dialog] select')].map((e) => e.ariaLabel + '=' + (e.type === 'password' ? '***' : e.value)).join(' | ')`)}\n  page: ${(await js('document.body.innerText')).slice(0, 1500)}`);
 }
 
 async function shot(name) {
@@ -58,6 +61,7 @@ async function shot(name) {
 async function click(expr) {
     await check(`find ${expr}`.slice(0, 90), expr);
     let last = '';
+    let arrived = null;
     for (let i = 0; i < 40; i++) {
         const p = await js(`(() => { const e = ${expr}; if (!e) return null; e.scrollIntoView({ block: 'center' });
             const r = e.getBoundingClientRect(); const x = Math.round(r.x + r.width / 2), y = Math.round(r.y + r.height / 2);
@@ -65,11 +69,15 @@ async function click(expr) {
         const now = S(p);
         if (p && p.ok && !p.disabled && now === last) {
             const at = { x: p.x, y: p.y };
+            await js(`window.arrived = null; window.addEventListener('click', (e) => { window.arrived = (${expr})?.contains(e.target) ? 'hit' : 'miss'; }, { capture: true, once: true })`);
             win.webContents.sendInputEvent({ type: 'mouseMove', ...at });
             win.webContents.sendInputEvent({ type: 'mouseDown', ...at, button: 'left', clickCount: 1 });
             win.webContents.sendInputEvent({ type: 'mouseUp', ...at, button: 'left', clickCount: 1 });
-            await wait(120);
-            return;
+            // Under heavy load the browser can drop a simulated click before the page sees it. Only
+            // that is retried: a click the page did receive is never repeated.
+            for (let n = 0; n < 30 && !(arrived = await js('window.arrived')); n++) await wait(50);
+            if (arrived === 'hit') { await wait(60); return; }
+            console.log(`  --  click ${arrived ?? 'lost'}, trying again: ${expr.slice(0, 80)}`);
         }
         last = now;
         await wait(75);
@@ -109,7 +117,7 @@ const openLedger = async () => { await click(button('Ledger')); await wait(550);
 const closeLedger = async () => { await click(label('Close ledger')); await wait(550); };
 
 async function openApp() {
-    win = new BrowserWindow({ width: 1240, height: 860, webPreferences: { sandbox: true, contextIsolation: true, preload: path.join(__dirname, '..', 'preload.cjs') } });
+    win = new BrowserWindow({ width: 1240, height: 860, webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false, preload: path.join(__dirname, '..', 'preload.cjs') } });
     await win.loadFile(INDEX);
     win.focus();
     win.webContents.focus();

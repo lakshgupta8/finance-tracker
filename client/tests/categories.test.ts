@@ -71,7 +71,7 @@ test("Claude's rules never replace the user's, even when synced later", () => wi
 
     await a.repo.addAiRules([{ note: 'tea', dir: 'out', c: 'rent' }]);
     assert.equal(cat(a, 'Tea'), 'food');
-    await a.repo.saveCategories(cats.filter((c) => c.id !== 'food'));
+    await a.repo.changeCategories((list) => list.filter((c) => c.id !== 'food'));
     assert.equal(cat(a, 'Tea'), null);
     await a.repo.addAiRules([{ note: 'tea', dir: 'out', c: 'groceries' }]);
     assert.equal(cat(a, 'Tea'), 'groceries', 'a rule for a deleted category is replaced');
@@ -79,7 +79,7 @@ test("Claude's rules never replace the user's, even when synced later", () => wi
 
 test('categories and rules reach a second device, and corrupt ones are ignored', () => withServer(async (url, server) => {
     const a = await withEntries(url);
-    await a.repo.saveCategories([{ id: 'food', name: 'Eating out' }]);
+    await a.repo.changeCategories(() => [{ id: 'food', name: 'Eating out' }]);
     await a.repo.setEntryCategory(find(a, 'tea'), 'food');
     await a.repo.sync();
     const b = await boot(device(url));
@@ -96,6 +96,17 @@ test('categories and rules reach a second device, and corrupt ones are ignored',
 
 test('category names are checked', () => withServer(async (url) => {
     const a = await boot(device(url));
-    await assert.rejects(a.repo.saveCategories([{ id: 'x', name: ' ' }]), /cannot be empty/);
-    await assert.rejects(a.repo.saveCategories([{ id: 'x', name: 'Pets' }, { id: 'y', name: ' pets' }]), /already exists/);
+    await assert.rejects(a.repo.changeCategories(() => [{ id: 'x', name: ' ' }]), /cannot be empty/);
+    await assert.rejects(a.repo.changeCategories(() => [{ id: 'x', name: 'Pets' }, { id: 'y', name: ' pets' }]), /already exists/);
+}));
+
+test('changes made in quick succession build on each other', () => withServer(async (url) => {
+    const a = await boot(device(url));
+    await Promise.all([ // the second starts before the first has reached the disk
+        a.repo.changeCategories((list) => list.map((c) => (c.id === 'food' ? { ...c, name: 'Eating out' } : c))),
+        a.repo.changeCategories((list) => [...list, { id: 'pets', name: 'Pets' }]),
+        assert.rejects(a.repo.changeCategories((list) => [...list, { id: 'x', name: 'eating OUT' }]), /already exists/),
+    ]);
+    const names = a.repo.getView().categories.map((c) => c.name);
+    assert.ok(names.includes('Eating out') && names.includes('Pets') && !names.includes('Food'));
 }));

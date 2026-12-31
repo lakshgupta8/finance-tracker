@@ -418,12 +418,16 @@ export class SyncedRepo {
         });
     }
 
-    /** Replaces the category list. Entries refer to ids, so renaming one renames it everywhere. */
-    async saveCategories(list: Category[]): Promise<void> {
-        const clean = list.map(({ id, name }) => ({ id, name: name.trim() }));
-        if (clean.some((c) => !c.name)) throw new Error('A category name cannot be empty');
-        if (new Set(clean.map((c) => normalizeNote(c.name))).size < clean.length) throw new Error('A category with this name already exists');
+    /**
+     * Changes the category list. `change` gets the list as stored, not as last
+     * shown, so a change made while another is still being saved cannot undo it.
+     * Entries refer to ids, so renaming a category renames it everywhere.
+     */
+    async changeCategories(change: (list: Category[]) => Category[]): Promise<void> {
         await this.mutate(() => {
+            const clean = change(this.categorySettings().categories).map(({ id, name }) => ({ id, name: name.trim() }));
+            if (clean.some((c) => !c.name)) throw new Error('A category name cannot be empty');
+            if (new Set(clean.map((c) => normalizeNote(c.name))).size < clean.length) throw new Error('A category with this name already exists');
             const cur = this.settings.get(CATEGORIES_KEY);
             return { settings: [{ key: CATEGORIES_KEY, value: JSON.stringify(clean), updated_at: this.bump(cur?.updated_at), dirty: 1 }] };
         });
