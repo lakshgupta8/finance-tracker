@@ -11,7 +11,7 @@ const BUSY_MS = 60_000;
 const MESSAGES: Record<ClaudeErrorKind, string> = {
     key: 'Anthropic rejected the API key, so new entries are not being categorized. Replace the key under Categories.',
     offline: 'Could not reach Claude. Check your internet connection.',
-    busy: 'Claude is busy, or the key has reached its limit. Try again in a minute.',
+    busy: 'Claude is busy, or your key has reached its spend limit. New entries stay uncategorized until it works again.',
     other: 'Claude could not categorize some notes. You can try again later.',
 };
 
@@ -33,9 +33,11 @@ export function useAutoCategorize(repo: SyncedRepo | null, view: RepoView, ai: A
     const busyUntil = useRef(0);
     /** The key in use now: an answer to a replaced key says nothing about the new one. */
     const currentAi = useRef(ai);
+    const currentRepo = useRef(repo);
 
     useEffect(() => {
         currentAi.current = ai;
+        currentRepo.current = repo;
         tried.current.clear();
         keyRejected.current = false;
         busyUntil.current = 0;
@@ -54,12 +56,13 @@ export function useAutoCategorize(repo: SyncedRepo | null, view: RepoView, ai: A
     ): Promise<ClaudeErrorKind | null> => {
         const keys = notes.map((n) => ruleKey(n.note, n.dir));
         keys.forEach((k) => tried.current.add(k));
+        const isCancelled = () => config !== currentAi.current || source !== currentRepo.current;
         try {
             const { createAsk } = await import('../lib/claude');
-            await sortNotes(notes, source.getView().categories, createAsk(config.apiKey), (rules) => source.addAiRules(rules), onProgress);
+            await sortNotes(notes, source.getView().categories, createAsk(config.apiKey), (rules) => source.addAiRules(rules), onProgress, isCancelled);
             return null;
         } catch (err) {
-            if (config !== currentAi.current) return null;
+            if (isCancelled()) return null;
             const kind: ClaudeErrorKind = (err as { kind?: ClaudeErrorKind })?.kind ?? 'other';
             if (kind !== 'other') keys.forEach((k) => tried.current.delete(k));
             if (kind === 'key') keyRejected.current = true;
@@ -79,7 +82,7 @@ export function useAutoCategorize(repo: SyncedRepo | null, view: RepoView, ai: A
                 running.current = null;
                 // Offline waits for the `online` event or the next change
                 if (problem !== 'offline') setRound((n) => n + 1);
-                if (problem === 'key') setMessage(MESSAGES.key);
+                if (problem !== 'offline') setMessage(problem && MESSAGES[problem]);
             });
         }, Math.max(QUIET_MS, busyUntil.current - Date.now()));
         return () => clearTimeout(timer);

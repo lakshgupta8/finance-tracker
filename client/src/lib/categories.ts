@@ -13,7 +13,7 @@ export type CategoryRule = { c: string; by: 'user' | 'ai' };
 
 /** "Uncategorized", as a choice: the user's for one entry, or Claude's "unsure" for a note. */
 export const NONE = 'none';
-export const CATEGORIES_KEY = 'categories';
+export const CATEGORY_PREFIX = 'category:';
 export const RULE_PREFIX = 'cat_rule:';
 
 export const DEFAULT_CATEGORIES: Category[] = [
@@ -35,9 +35,12 @@ export function ruleKey(note: string, dir: Direction): string {
     return `${RULE_PREFIX}${dir}:${normalizeNote(note)}`;
 }
 
-/** True when a rule still says something: its category exists, or Claude answered "unsure". */
+/**
+ * True when there is nothing to ask Claude: the user made the rule (even if they
+ * deleted its category since), its category exists, or Claude answered "unsure".
+ */
 export function isUsableRule(rule: CategoryRule | undefined, categories: Category[]): boolean {
-    return !!rule && ((rule.c === NONE && rule.by === 'ai') || categories.some((c) => c.id === rule.c));
+    return !!rule && (rule.by === 'user' || rule.c === NONE || categories.some((c) => c.id === rule.c));
 }
 
 export function resolveCategory(
@@ -49,14 +52,28 @@ export function resolveCategory(
     return categories.some((c) => c.id === id) ? id! : null;
 }
 
-export function parseCategories(json: string | undefined): Category[] {
-    try {
-        const list = JSON.parse(json ?? '');
-        if (Array.isArray(list) && list.every((c) => typeof c?.id === 'string' && typeof c?.name === 'string')) {
-            return list.map(({ id, name }) => ({ id, name }));
-        }
-    } catch { /* not saved yet, or corrupt */ }
-    return DEFAULT_CATEGORIES;
+/** One settings row per category, so edits made on two offline devices are merged. */
+export type CategoryRow = { name: string } | { gone: true };
+
+/** The starter list, as changed by the saved rows, followed by the user's own. Corrupt rows are ignored. */
+export function readCategories(settings: Iterable<{ key: string; value: string }>): Category[] {
+    const names = new Map<string, string | null>(DEFAULT_CATEGORIES.map((c) => [c.id, c.name]));
+    const own: string[] = [];
+    for (const { key, value } of settings) {
+        if (!key.startsWith(CATEGORY_PREFIX)) continue;
+        try {
+            const row = JSON.parse(value);
+            const id = key.slice(CATEGORY_PREFIX.length);
+            if (row?.gone !== true && typeof row?.name !== 'string') continue;
+            if (!names.has(id)) own.push(id);
+            names.set(id, row.gone === true ? null : row.name);
+        } catch { /* corrupt */ }
+    }
+    // Ids of added categories start with their creation time, so this is oldest first on every device
+    return [...DEFAULT_CATEGORIES.map((c) => c.id), ...own.sort()].flatMap((id) => {
+        const name = names.get(id);
+        return name == null ? [] : [{ id, name }];
+    });
 }
 
 export function parseRule(json: string): CategoryRule | null {

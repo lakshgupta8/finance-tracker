@@ -234,6 +234,7 @@ async function categoriesAndSummary() {
     await shot('summary');
     await click(food);
     await wait(550);
+    await check('it says what is shown', `document.querySelector('[data-testid=ledger]').innerText.includes('Only spending in ')`);
     await check('tapping a category opens its entries', `document.querySelectorAll('[aria-label^="Delete ledger entry"]').length === 1`);
     await click(button('Clear Filters'));
     await closeLedger();
@@ -254,6 +255,19 @@ async function categoriesAndSummary() {
     await check('Gifts is gone', `!document.querySelector('[aria-label="Name of Gifts"]')`);
     await click(label('Close Categories'));
     await openLedger();
+    await click(label('Edit tea'));
+    await type(field('Note'), 'tea with Ravi');
+    await click(inDialog('Save'));
+    await check('changing the note keeps the category', `document.querySelector('[aria-label="Edit tea with Ravi"]').innerText.includes('Eating out')`);
+    await click(label('Edit tea with Ravi'));
+    await type(field('Note'), 'tea');
+    await click(inDialog('Save'));
+    await type(`document.querySelector('[placeholder="Search note..."]')`, 'zzz'); // must not limit what the summary opens
+    await check('the search hides everything', `!document.querySelector('[aria-label="Edit tea"]')`);
+    await closeLedger();
+    await click(button('Summary'));
+    await click(`document.querySelector('[data-testid="category-Eating out"]')`);
+    await wait(550);
     await check('both entries show the new name', `[...document.querySelectorAll('[aria-label="Edit tea"], [aria-label="Edit Tea"]')].filter((e) => e.innerText.includes('Eating out')).length === 2`);
     await closeLedger();
 }

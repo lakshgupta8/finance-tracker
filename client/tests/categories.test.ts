@@ -74,7 +74,12 @@ test("Claude's rules never replace the user's, even when synced later", () => wi
     await a.repo.changeCategories((list) => list.filter((c) => c.id !== 'food'));
     assert.equal(cat(a, 'Tea'), null);
     await a.repo.addAiRules([{ note: 'tea', dir: 'out', c: 'groceries' }]);
-    assert.equal(cat(a, 'Tea'), 'groceries', 'a rule for a deleted category is replaced');
+    assert.equal(cat(a, 'Tea'), null, 'even after its category is deleted');
+
+    await a.repo.addAiRules([{ note: 'bus', dir: 'out', c: 'transport' }]);
+    await a.repo.changeCategories((list) => list.filter((c) => c.id !== 'transport'));
+    await a.repo.addAiRules([{ note: 'bus', dir: 'out', c: 'travel' }]);
+    assert.equal(a.repo.getView().rules.get(ruleKey('bus', 'out'))!.c, 'travel', 'its own rule for a deleted category is replaced');
 }));
 
 test('categories and rules reach a second device, and corrupt ones are ignored', () => withServer(async (url, server) => {

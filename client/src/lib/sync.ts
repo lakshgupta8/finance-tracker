@@ -21,8 +21,8 @@ import {
     CREATE_V3, MIGRATE_V1_TO_V2, MIGRATE_V2_TO_V3, NOW_MS, RECOMPUTE_BALANCES_SQL, SCHEMA_VERSION, classifySchema, type SchemaState,
 } from './schema.ts';
 import {
-    CATEGORIES_KEY, NONE, RULE_PREFIX, directionOf, isRealNote, isUsableRule, normalizeNote, parseCategories, parseRule, resolveCategory, ruleKey,
-    type Category, type CategoryRule, type Direction,
+    CATEGORY_PREFIX, NONE, RULE_PREFIX, directionOf, isRealNote, isUsableRule, normalizeNote, parseRule, readCategories, resolveCategory, ruleKey,
+    type Category, type CategoryRow, type CategoryRule, type Direction,
 } from './categories.ts';
 import { entryDate, entryTimestamp, formatNow, toDateInput } from './dates.ts';
 import {
@@ -156,10 +156,15 @@ export class SyncedRepo {
     private lastId = 0;
     /** Deleted entries already brought back, so a double tap restores them once. */
     private undone = new Set<number>();
+    private reserved = new Set<number>();
 
     private timer: ReturnType<typeof setTimeout> | null = null;
     private interval: ReturnType<typeof setInterval> | null = null;
     private detach: (() => void) | null = null;
+    /** No more background syncing. */
+    private stopped = false;
+    /** The local copy is deleted: nothing may be written to it any more. */
+    private closed = false;
 
     constructor(store: LocalStore, client: Client | null) {
         this.store = store;
@@ -172,10 +177,18 @@ export class SyncedRepo {
         snap.transactions.forEach((r) => this.transactions.set(r.id, withEntryDefaults(r)));
         snap.settings.forEach((r) => this.settings.set(r.key, r));
         this.meta = snap.meta;
-        if (this.meta.schema !== SCHEMA_VERSION) {
-            // The version that filled this copy ignored newer columns: download everything once more.
+        // Rows without a kind were saved by a version that ignored the newer columns. That can
+        // happen after the upgrade too, if an old portable exe is opened once.
+        const oldAccounts = snap.accounts.filter((r) => r.kind === undefined);
+        const oldEntries = snap.transactions.filter((r) => r.kind === undefined);
+        if (this.meta.schema !== SCHEMA_VERSION || oldAccounts.length || oldEntries.length) {
+            // Download everything once more, and save the defaults so that it stays at once.
             this.meta = { ...this.meta, cursor: 0, schema: SCHEMA_VERSION };
-            await this.store.write({ meta: this.meta });
+            await this.store.write({
+                meta: this.meta,
+                accounts: oldAccounts.map((r) => this.accounts.get(r.id)!),
+                transactions: oldEntries.map((r) => this.transactions.get(r.id)!),
+            });
         }
         this.status = { ...this.status, lastSyncedAt: this.meta.lastSyncedAt, pending: this.countPending() };
         this.changed();
@@ -306,7 +319,7 @@ export class SyncedRepo {
 
     /** Edits an ordinary or starting-balance entry. Fields left out stay as they are. */
     async updateTransaction(
-        id: number, patch: { title?: string; amount?: number; day?: string; accountId?: number; tag?: string | null },
+        id: number, patch: { title?: string; amount?: number; day?: string; accountId?: number; tag?: string },
     ): Promise<void> {
         await this.mutate(() => {
             const cur = this.liveTransaction(id);
@@ -400,7 +413,7 @@ export class SyncedRepo {
                 const account = r.account_id == null ? null : this.liveAccount(r.account_id);
                 if (r.transfer_id != null && !links.has(r.transfer_id)) links.set(r.transfer_id, this.newId());
                 return {
-                    ...r, id: this.newId(), category: account?.name ?? r.category, deleted: 0, dirty: 1, updated_at: Date.now(),
+                    ...r, id: this.idNear(r.id), category: account?.name ?? r.category, deleted: 0, dirty: 1, updated_at: Date.now(),
                     transfer_id: r.transfer_id == null ? null : links.get(r.transfer_id)!,
                 };
             });
@@ -425,11 +438,23 @@ export class SyncedRepo {
      */
     async changeCategories(change: (list: Category[]) => Category[]): Promise<void> {
         await this.mutate(() => {
-            const clean = change(this.categorySettings().categories).map(({ id, name }) => ({ id, name: name.trim() }));
-            if (clean.some((c) => !c.name)) throw new Error('A category name cannot be empty');
-            if (new Set(clean.map((c) => normalizeNote(c.name))).size < clean.length) throw new Error('A category with this name already exists');
-            const cur = this.settings.get(CATEGORIES_KEY);
-            return { settings: [{ key: CATEGORIES_KEY, value: JSON.stringify(clean), updated_at: this.bump(cur?.updated_at), dirty: 1 }] };
+            const before = this.categorySettings().categories;
+            const after = change(before).map(({ id, name }) => ({ id, name: name.trim() }));
+            const changed = after.filter((c) => before.find((b) => b.id === c.id)?.name !== c.name);
+            for (const c of changed) {
+                if (!c.name) throw new Error('A category name cannot be empty');
+                if (after.some((o) => o.id !== c.id && normalizeNote(o.name) === normalizeNote(c.name))) throw new Error('A category with this name already exists');
+            }
+            const row = (id: string, content: CategoryRow): SettingRow => {
+                const key = CATEGORY_PREFIX + id;
+                return { key, value: JSON.stringify(content), updated_at: this.bump(this.settings.get(key)?.updated_at), dirty: 1 };
+            };
+            return {
+                settings: [
+                    ...changed.map((c) => row(c.id, { name: c.name })),
+                    ...before.filter((b) => !after.some((c) => c.id === b.id)).map((b) => row(b.id, { gone: true })),
+                ],
+            };
         });
     }
 
@@ -478,7 +503,7 @@ export class SyncedRepo {
             do {
                 this.rerun = false;
                 await this.syncOnce();
-            } while (this.rerun);
+            } while (this.rerun && !this.closed);
         })().finally(() => {
             this.inFlight = null;
         });
@@ -503,6 +528,7 @@ export class SyncedRepo {
     }
 
     stop(): void {
+        this.stopped = true;
         this.detach?.();
         this.detach = null;
         if (this.interval) clearInterval(this.interval);
@@ -514,12 +540,13 @@ export class SyncedRepo {
     /** Stops syncing and deletes this device's offline copy (used on disconnect). */
     async destroyLocalCopy(): Promise<void> {
         this.stop();
+        this.closed = true;
         await this.lock;
         await this.store.destroy();
     }
 
     scheduleSync(delayMs = 400): void {
-        if (!this.client) return;
+        if (!this.client || this.stopped) return;
         if (this.timer) clearTimeout(this.timer);
         this.timer = setTimeout(() => {
             this.timer = null;
@@ -544,6 +571,7 @@ export class SyncedRepo {
             this.setStatus({ state: 'idle', error: null, lastSyncedAt: serverNow });
             this.changed();
         } catch (err) {
+            if (this.closed) return;
             const offline = isNetworkError(err);
             if (!offline) {
                 console.error('Sync failed', err);
@@ -574,7 +602,9 @@ export class SyncedRepo {
                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${NOW_MS})
                       ON CONFLICT(id) DO UPDATE SET account_id = excluded.account_id, title = excluded.title, amount = excluded.amount,
                           category = excluded.category, date_added = excluded.date_added, created_at = excluded.created_at,
-                          kind = excluded.kind, tag = excluded.tag, transfer_id = excluded.transfer_id,
+                          -- A copy saved by an old version may not know these yet, so "nothing" never replaces a value
+                          kind = CASE WHEN excluded.kind = 'normal' THEN "transaction".kind ELSE excluded.kind END,
+                          tag = COALESCE(excluded.tag, "transaction".tag), transfer_id = COALESCE(excluded.transfer_id, "transaction".transfer_id),
                           updated_at = excluded.updated_at, deleted = MAX("transaction".deleted, excluded.deleted), synced_at = excluded.synced_at
                       WHERE excluded.updated_at > "transaction".updated_at OR excluded.deleted > "transaction".deleted`,
                 args: [t.id, t.account_id, t.title, t.amount, t.category, t.date_added, t.kind, t.tag, t.transfer_id, t.created_at, t.updated_at, t.deleted],
@@ -665,7 +695,11 @@ export class SyncedRepo {
                 if ('deleted' in local && remote.deleted && !local.deleted) return { ...local, deleted: 1 };
                 return null;
             }
-            const merged = 'deleted' in local ? { ...remote, deleted: (local.deleted || remote.deleted ? 1 : 0) as Flag } : remote;
+            // A deletion made here that the server does not have yet still has to be uploaded.
+            const unsent = local.dirty && local.deleted && !remote.deleted;
+            const merged = 'deleted' in local
+                ? { ...remote, deleted: (local.deleted || remote.deleted ? 1 : 0) as Flag, dirty: (unsent ? 1 : 0) as Flag }
+                : remote;
             return JSON.stringify(merged) === JSON.stringify(local) ? null : merged;
         };
 
@@ -704,7 +738,10 @@ export class SyncedRepo {
     // ---------------------------------------------------------------- internals
 
     private withLock<T>(fn: () => Promise<T>): Promise<T> {
-        const run = this.lock.then(fn);
+        const run = this.lock.then(() => {
+            if (this.closed) throw new Error('Disconnected');
+            return fn();
+        });
         this.lock = run.catch(() => undefined);
         return run;
     }
@@ -736,7 +773,7 @@ export class SyncedRepo {
                 const rule = key.startsWith(RULE_PREFIX) ? parseRule(row.value) : null;
                 if (rule) rules.set(key, rule);
             }
-            this.parsed = { categories: parseCategories(this.settings.get(CATEGORIES_KEY)?.value), rules };
+            this.parsed = { categories: readCategories(this.settings.values()), rules };
         }
         return this.parsed;
     }
@@ -787,6 +824,19 @@ export class SyncedRepo {
         if (id <= this.lastId) id = this.lastId + 1;
         this.lastId = id;
         return id;
+    }
+
+    /**
+     * An id for the copy of a deleted entry. Ids hold the creation time, which decides
+     * whether an entry is new enough to be sent to Claude, so the copy keeps it. Ids from
+     * the oldest versions are plain counters: those get a time in 2000 instead.
+     */
+    private idNear(id: number): number {
+        const oldest = Date.UTC(2000, 0, 1) * 1000;
+        let near = id < oldest ? oldest + Math.floor(Math.random() * 1e12) : id + 1;
+        while (this.transactions.has(near) || this.reserved.has(near)) near++;
+        this.reserved.add(near);
+        return near;
     }
 
     private bump(prev?: number): number {

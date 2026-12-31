@@ -6,7 +6,7 @@ import { toDateInput } from '../lib/dates';
 import { AccountOptions } from './AccountOptions';
 import { Field, FormError, Modal, inputCls, primaryButtonCls, secondaryButtonCls } from './Modal';
 
-export type EntryPatch = { title?: string; amount?: number; day?: string; accountId?: number; categoryId?: string };
+export type EntryPatch = { title?: string; amount?: number; day?: string; accountId?: number; categoryId?: string; tag?: string };
 
 interface EntryModalProps {
     entry: Transaction;
@@ -42,7 +42,10 @@ export function EntryModal({ entry, accounts, people, categories, onSave, onClos
                 ...(note !== entry.title && { title: note }),
                 ...(day !== originalDay && { day }),
                 ...(accountId && { accountId: Number(accountId) }),
-                ...(categoryId !== originalCategory && { categoryId }),
+                // A category that came with the old note stays on this entry when the note changes,
+                // but only a category the user picked is remembered for other entries.
+                ...(categoryId !== originalCategory ? { categoryId }
+                    : categoryId !== NONE && (note !== entry.title || isIn !== (entry.amount >= 0)) && { tag: categoryId }),
             });
             onClose();
         } catch (err: any) {

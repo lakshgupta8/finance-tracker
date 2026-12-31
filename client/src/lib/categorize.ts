@@ -41,10 +41,11 @@ export function acceptAnswers(notes: NoteToSort[], answers: { i: number; categor
 /** Asks in batches, saving after each one, so a failure keeps the earlier answers. */
 export async function sortNotes(
     notes: NoteToSort[], categories: Category[], ask: Ask, save: (rules: NewRule[]) => Promise<void>,
-    onProgress?: (done: number, total: number) => void,
+    onProgress?: (done: number, total: number) => void, isCancelled?: () => boolean,
 ): Promise<void> {
     onProgress?.(0, notes.length);
     for (let start = 0; start < notes.length; start += BATCH_SIZE) {
+        if (isCancelled?.()) return;
         const batch = notes.slice(start, start + BATCH_SIZE);
         await save(acceptAnswers(batch, await ask(batch, categories), categories));
         onProgress?.(start + batch.length, notes.length);

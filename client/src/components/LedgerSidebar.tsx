@@ -8,8 +8,8 @@ import { money } from '../utils/money';
 import { monthName } from './SummaryPanel';
 
 /** `category` is ALL, NONE (Uncategorized) or a category id. */
-export type LedgerFilter = { category: string; month: string | null };
-export const NO_FILTER: LedgerFilter = { category: 'ALL', month: null };
+export type LedgerFilter = { category: string; month: string | null; onlySpending: boolean };
+export const NO_FILTER: LedgerFilter = { category: 'ALL', month: null, onlySpending: false };
 
 interface LedgerSidebarProps {
     isLedgerOpen: boolean;
@@ -50,6 +50,7 @@ export function LedgerSidebar({ isLedgerOpen, setIsLedgerOpen, transactions, cat
     const query = searchTerm.toLowerCase();
     const inFilter = (tx: Transaction) =>
         (filter.category === 'ALL' || (tx.kind === 'normal' && (tx.categoryId ?? 'NONE') === filter.category))
+        && (!filter.onlySpending || (tx.kind === 'normal' && tx.amount < 0))
         && (!filter.month || (tx.date != null && monthKey(tx.date) === filter.month));
     const filteredTransactions = rows.filter(tx => inFilter(tx) &&
         [tx.title, tx.category, tx.counterpart ?? ''].some(text => text.toLowerCase().includes(query)));
@@ -151,7 +152,7 @@ export function LedgerSidebar({ isLedgerOpen, setIsLedgerOpen, transactions, cat
                                 <option value="NONE">Uncategorized</option>
                                 {categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
                             </select>
-                            {filter.month && <p className="mt-2 text-neutral-400 text-xs">Only {monthName(filter.month)}</p>}
+                            {filter.month && <p className="mt-2 text-neutral-400 text-xs">Only {filter.onlySpending && 'spending in '}{monthName(filter.month)}</p>}
                         </div>
                     </div>
                 </div>

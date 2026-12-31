@@ -4,7 +4,7 @@
  * SDK is not part of the app's start.
  * ============================================================================= */
 
-import Anthropic, { APIConnectionError, AuthenticationError, PermissionDeniedError, RateLimitError } from '@anthropic-ai/sdk';
+import Anthropic, { APIConnectionError, APIError, AuthenticationError, PermissionDeniedError, RateLimitError } from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { z } from 'zod';
 import { UNSURE, type Ask } from './categorize.ts';
@@ -26,6 +26,8 @@ const SYSTEM = `You sort short personal-finance notes from an Indian user into c
 function kindOf(err: unknown): ClaudeErrorKind {
     if (err instanceof AuthenticationError || err instanceof PermissionDeniedError) return 'key';
     if (err instanceof RateLimitError) return 'busy';
+    // Overloaded, or the account's or key's spend limit is used up
+    if (err instanceof APIError && (err.status === 402 || (err.status ?? 0) >= 500)) return 'busy';
     if (err instanceof APIConnectionError) return 'offline';
     return 'other';
 }

@@ -67,7 +67,9 @@ the user picked, or the app needs a connection for anything except categorizing 
 - Notes match after Unicode normalization, trimming, lowercasing and collapsing spaces. Money in and out have separate rules.
 - Picking a category also saves it as the rule for that note, so the same correction is not needed twice. **(call)**
   This changes other entries with that note unless they have their own pick.
-- Claude never replaces a rule the user made.
+- Claude never replaces a rule the user made, not even after its category is deleted.
+- Each category is saved separately, so category edits made on two offline devices are merged.
+- Changing an entry's note keeps the category it showed.
 
 ### Claude
 - Model `claude-haiku-5-5`, effort `low`, structured output, up to 40 notes per request.

@@ -113,6 +113,8 @@ function App() {
     // UI toggles
     const [isLedgerOpen, setIsLedgerOpen] = useState(false);
     const [ledgerFilter, setLedgerFilter] = useState<LedgerFilter>(NO_FILTER);
+    /** A new key starts the ledger afresh, without an earlier search or place. */
+    const [ledgerKey, setLedgerKey] = useState(0);
     const [isSummaryOpen, setIsSummaryOpen] = useState(false);
     const [isCategoriesOpen, setIsCategoriesOpen] = useState(false);
     const closeSummary = useCallback(() => setIsSummaryOpen(false), []);
@@ -701,6 +703,7 @@ function App() {
             </div>
 
             <LedgerSidebar
+                key={ledgerKey}
                 isLedgerOpen={isLedgerOpen}
                 setIsLedgerOpen={setIsLedgerOpen}
                 transactions={transactions}
@@ -741,7 +744,8 @@ function App() {
                     transactions={transactions}
                     categories={view.categories}
                     onOpenCategory={(id, month) => {
-                        setLedgerFilter({ category: id ?? 'NONE', month });
+                        setLedgerFilter({ category: id ?? 'NONE', month, onlySpending: true });
+                        setLedgerKey(n => n + 1);
                         setIsSummaryOpen(false);
                         setIsLedgerOpen(true);
                     }}
