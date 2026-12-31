@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { History, X, Activity, ArrowLeftRight, ArrowUpRight, ArrowDownRight, Trash2, Search } from 'lucide-react';
+import { Download, History, X, Activity, ArrowLeftRight, ArrowUpRight, ArrowDownRight, Trash2, Search } from 'lucide-react';
 import type { Transaction } from '../types';
 import type { Category } from '../lib/categories';
 import { formatNow } from '../lib/dates';
@@ -20,9 +20,11 @@ interface LedgerSidebarProps {
     setFilter: (filter: LedgerFilter) => void;
     handleDeleteTransaction: (tx: Transaction) => void;
     onEdit: (tx: Transaction) => void;
+    /** Exports every entry, whatever the filter. */
+    onExport: () => void;
 }
 
-export function LedgerSidebar({ isLedgerOpen, setIsLedgerOpen, transactions, categories, filter, setFilter, handleDeleteTransaction, onEdit }: LedgerSidebarProps) {
+export function LedgerSidebar({ isLedgerOpen, setIsLedgerOpen, transactions, categories, filter, setFilter, handleDeleteTransaction, onEdit, onExport }: LedgerSidebarProps) {
     const [searchTerm, setSearchTerm] = useState('');
     const [selectedPlace, setSelectedPlace] = useState('ALL');
     const [visibleCount, setVisibleCount] = useState(50);
@@ -69,6 +71,16 @@ export function LedgerSidebar({ isLedgerOpen, setIsLedgerOpen, transactions, cat
                         <History className="w-5 h-5 text-indigo-400" />
                         Audit History Ledger
                     </h3>
+                    <button
+                        type="button"
+                        onClick={onExport}
+                        disabled={transactions.length === 0}
+                        title="Export every entry to CSV"
+                        aria-label="Export to CSV"
+                        className="hover:bg-neutral-900 disabled:opacity-40 ml-auto p-2.5 rounded-xl text-neutral-400 hover:text-white transition-colors cursor-pointer disabled:pointer-events-none"
+                    >
+                        <Download className="w-5 h-5" />
+                    </button>
                     <button
                         onClick={() => setIsLedgerOpen(false)}
                         aria-label="Close ledger"

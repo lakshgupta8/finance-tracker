@@ -25,6 +25,7 @@
       "main.cjs",
       "preload.cjs",
       "secrets.cjs",
+      "files.cjs",
       "dist/**/*"
     ],
     "win": {

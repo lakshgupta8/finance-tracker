@@ -26,6 +26,8 @@ import { PeopleSection, owesText, type PersonMove } from './components/PeopleSec
 import type { Account, Transaction } from './types';
 import { toDateInput } from './lib/dates';
 import { SyncedRepo, ensureRemoteSchema, friendlyError, type RepoView, type SyncStatus } from './lib/sync';
+import { toCsv } from './lib/csv';
+import { saveTextFile } from './lib/saveFile';
 import { useAutoCategorize } from './hooks/useAutoCategorize';
 import { notesToSort } from './lib/categorize';
 import { clearAiConfig, loadAiConfig, pickBackend, saveAiConfig, type AiConfig } from './lib/secretStore';
@@ -398,6 +400,16 @@ function App() {
         }
     };
 
+    const handleExport = async () => {
+        try {
+            const done = await saveTextFile(`money-tabs-${toDateInput(Date.now())}.csv`, toCsv(transactions, view.categories));
+            if (done) showToast(done);
+        } catch (err) {
+            console.error('Export failed', err);
+            showToast('Could not save the export.');
+        }
+    };
+
     /** The entry's transfer as the transfer dialog needs it, or null when its other side is in a deleted tab. */
     const transferOf = (tx: Transaction) => {
         const sides = transactions.filter(t => t.transferId === tx.transferId);
@@ -697,6 +709,7 @@ function App() {
                 setFilter={setLedgerFilter}
                 handleDeleteTransaction={handleDeleteTransaction}
                 onEdit={setEditingEntry}
+                onExport={handleExport}
             />
 
             {editingEntry && editingEntry.kind !== 'transfer' && (

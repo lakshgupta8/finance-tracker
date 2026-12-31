@@ -8,10 +8,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { registerSecrets } = require('../secrets.cjs');
+const { registerFiles } = require('../files.cjs');
 
 const PROFILE = fs.mkdtempSync(path.join(os.tmpdir(), 'money-tabs-e2e-'));
 const SHOTS = process.env.E2E_SHOTS; // optional folder for screenshots
 const INDEX = path.join(__dirname, '..', '..', 'client', 'dist', 'index.html');
+const EXPORTS = path.join(PROFILE, 'exports');
+fs.mkdirSync(EXPORTS);
 const DB_URL = 'http://127.0.0.1:9';
 
 app.commandLine.appendSwitch('no-sandbox');
@@ -287,6 +290,27 @@ async function secrets() {
     await check('the app starts with a damaged key file', total('₹555.00'));
 }
 
+async function exporting() {
+    console.log('Export');
+    await openLedger();
+    await choose(label('Filter by category'), 'Eating out'); // the filter must not limit the export
+    const count = async () => fs.readdirSync(EXPORTS).length;
+    await click(label('Export to CSV'));
+    await check('it says where the file is', `document.querySelector('[data-testid=toast]').innerText.includes('Downloads')`);
+    await click(label('Export to CSV'));
+    for (let i = 0; i < 40 && await count() < 2; i++) await wait(75);
+    const files = fs.readdirSync(EXPORTS).sort();
+    if (files.length !== 2) throw new Error(`Expected two files, saw ${files}`);
+    const lines = fs.readFileSync(path.join(EXPORTS, files[0]), 'utf8').trimEnd().split('\r\n');
+    // Opening, snacks, tea, Tea, one side of the transfer to the deleted Bank, both sides of Ravi's
+    if (lines.length !== 1 + 7) throw new Error(`Unexpected rows:\n${lines.join('\n')}`);
+    console.log('  ok  both exports were saved, with every entry');
+    await click(button('Clear Filters'));
+    await closeLedger();
+    await type(label('Amount for Cash'), '7');
+    await js(`${label('Amount for Cash')}.select()`);
+}
+
 const KEY = 'sk-ant-FAKE-e2e-typed-in-the-app';
 const claude = { status: 200, requests: [] };
 
@@ -368,12 +392,14 @@ app.whenReady().then(async () => {
         // Everything https is answered here, so that one address cannot reach the network either.
         session.defaultSession.protocol.handle('https', fakeClaude);
         registerSecrets(ipcMain, safeStorage, PROFILE);
+        registerFiles(ipcMain, () => EXPORTS);
         await openApp();
         await js(`localStorage.setItem('money_tabs_db_config', ${S(S({ url: DB_URL, authToken: 'x' }))})`);
         await win.loadFile(INDEX);
         await check('the app opens offline', `document.querySelector('[data-testid=total]')`);
         await entriesAndPeople();
         await categoriesAndSummary();
+        await exporting();
         await secrets();
         if (SHOTS) {
             await shot('wide');

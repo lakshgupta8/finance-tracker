@@ -8,6 +8,7 @@
 const { app, BrowserWindow, ipcMain, safeStorage, shell } = require('electron');
 const path = require('path');
 const { registerSecrets } = require('./secrets.cjs');
+const { registerFiles } = require('./files.cjs');
 
 // Groups taskbar entries / notifications under one identity on Windows.
 app.setAppUserModelId('com.lakshya.moneytabs');
@@ -55,6 +56,7 @@ function createWindow() {
 
 app.whenReady().then(() => {
     registerSecrets(ipcMain, safeStorage, app.getPath('userData'));
+    registerFiles(ipcMain, () => app.getPath('downloads'));
     createWindow();
     app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0) createWindow();

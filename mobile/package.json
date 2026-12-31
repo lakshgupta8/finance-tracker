@@ -15,7 +15,9 @@
   "dependencies": {
     "@aparajita/capacitor-secure-storage": "8.0.1",
     "@capacitor/android": "^8.5.1",
-    "@capacitor/core": "^8.5.1"
+    "@capacitor/core": "^8.5.1",
+    "@capacitor/filesystem": "^8.1.7",
+    "@capacitor/share": "^8.0.4"
   },
   "devDependencies": {
     "@capacitor/assets": "^3.0.5",
